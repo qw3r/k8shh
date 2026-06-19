@@ -33,7 +33,7 @@ if (!sha) {
 
 const url = `https://github.com/${repo}/releases/download/v${version}/k8shh-${version}.tar.gz`;
 
-const formula = `class GapSecrets < Formula
+const formula = `class K8shh < Formula
   desc "Interactive Kubernetes secret editor (Ink/Yoga TUI)"
   homepage "https://github.com/${repo}"
   url "${url}"

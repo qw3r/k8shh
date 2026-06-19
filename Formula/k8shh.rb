@@ -1,4 +1,4 @@
-class GapSecrets < Formula
+class K8shh < Formula
   desc "Interactive Kubernetes secret editor (Ink/Yoga TUI)"
   homepage "https://github.com/OWNER/REPO"
   url "https://github.com/OWNER/REPO/releases/download/v0.1.0/k8shh-0.1.0.tar.gz"

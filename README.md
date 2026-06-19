@@ -71,5 +71,3 @@ git push --follow-tags
 ```
 
 Pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml`, which builds the self-contained tarball, creates a **draft** GitHub release with the artifact + checksum, and commits the regenerated Homebrew formula to the default branch. Review and publish the draft to make `brew install` work.
-
-See [`PLAN.md`](./PLAN.md) for the design.
