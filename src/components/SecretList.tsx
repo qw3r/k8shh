@@ -8,13 +8,13 @@ interface SecretListProps {
   entries: Entry[];
   original: Entry[];
   selectedIndex: number;
-  selectedColumn: 'name' | 'value';
   rows: number;
   width: number;
   focused: boolean;
   editingId: string | null;
   editingField: EditingField;
   emptyHint?: string;
+  dim?: boolean;
   nameColumnOffset: number;
   onCommitName: (id: string, key: string) => void;
   onCommitValue: (id: string, value: string) => void;
@@ -36,13 +36,13 @@ export function SecretList({
   entries,
   original,
   selectedIndex,
-  selectedColumn,
   rows,
   width,
   focused,
   editingId,
   editingField,
   emptyHint,
+  dim,
   nameColumnOffset,
   onCommitName,
   onCommitValue,
@@ -63,11 +63,7 @@ export function SecretList({
   const visible = entries.slice(start, start + bodyRows);
 
   return (
-    <Box
-      flexDirection="column"
-      flexGrow={1}
-      paddingX={1}
-    >
+    <Box flexDirection="column" flexGrow={1} paddingX={1}>
       <Box>
         <Text>{'   '}</Text>
         <Box width={nameWidth}>
@@ -92,11 +88,11 @@ export function SecretList({
               key={entry.id}
               entry={entry}
               selected={focused && idx === selectedIndex}
-              selectedColumn={selectedColumn}
               status={rowStatus(entry, originalByKey)}
               nameWidth={nameWidth}
               valueWidth={valueWidth}
               editing={editingId === entry.id ? editingField : null}
+              dim={dim}
               onCommitName={onCommitName}
               onCommitValue={onCommitValue}
               onCancelEdit={onCancelEdit}

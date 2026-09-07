@@ -3,7 +3,15 @@ import { Box, Text, useApp, useInput, useStdin, useStdout } from 'ink';
 import { spawn } from 'node:child_process';
 import { K8sClient, describeError, isAuthError } from './k8s/client.js';
 import { buildMergePatch, computeChanges, findDuplicateKeys, isDirty } from './k8s/secrets.js';
-import { type AppState, type PendingAction, type RestartItem, type RetryAction, TOOLBAR_CONTROLS, initialState, reducer } from './state/store.js';
+import {
+  type AppState,
+  type PendingAction,
+  type RestartItem,
+  type RetryAction,
+  TOOLBAR_CONTROLS,
+  initialState,
+  reducer,
+} from './state/store.js';
 import { Toolbar } from './components/Toolbar.js';
 import { SecretList } from './components/SecretList.js';
 import { SelectList } from './components/SelectList.js';
@@ -11,9 +19,11 @@ import { StatusBar } from './components/StatusBar.js';
 import { ValueEditorModal } from './components/ValueEditorModal.js';
 import { DiffConfirmModal } from './components/DiffConfirmModal.js';
 import { FilterBar } from './components/FilterBar.js';
+import { TitledBox } from './components/TitledBox.js';
 import { loadLastSelection, saveLastSelection, getPerContextSelection } from './state/persistence.js';
 import { saveThemeName } from './state/config.js';
 import { theme, applyTheme, getCurrentThemeName, THEME_NAMES } from './theme.js';
+import { isJson } from './util/json.js';
 
 // Matches cli.tsx: the alt-screen is toggled so we can hand the terminal to an
 // interactive child process (gcloud auth login) and take it back afterwards.
@@ -37,21 +47,15 @@ function useTerminalSize(): { columns: number; rows: number } {
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const SCAN_W = 7; // ░▒▓█▓▒░
 
-function CenteredModal({ height, children }: { height: number; children: React.ReactNode }) {
-  return (
-    <Box width="100%" height={height} flexDirection="column" alignItems="center" justifyContent="center">
-      <Box width="75%">{children}</Box>
-    </Box>
-  );
-}
-
 function AuthErrorModal({
   message,
+  width,
   onRetry,
   onLogin,
   onDismiss,
 }: {
   message: string;
+  width: number;
   onRetry: () => void;
   onLogin: () => void;
   onDismiss: () => void;
@@ -62,18 +66,23 @@ function AuthErrorModal({
     if (key.return || input === 'r') return onRetry();
   });
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.error} paddingX={1}>
-      <Text bold color={theme.error}>
-        Authentication error
-      </Text>
+    <TitledBox title="Authentication error" width={width} color={theme.error} titleColor={theme.error}>
       <Text>{message}</Text>
       <Text dimColor>Log in with gcloud (opens your browser), then the action retries.</Text>
       <Text dimColor>l gcloud auth login · Enter/r retry · Esc dismiss</Text>
-    </Box>
+    </TitledBox>
   );
 }
 
-function RestartProgressModal({ items, onClose }: { items: RestartItem[]; onClose: () => void }) {
+function RestartProgressModal({
+  items,
+  width,
+  onClose,
+}: {
+  items: RestartItem[];
+  width: number;
+  onClose: () => void;
+}) {
   const [tick, setTick] = useState(0);
   const allDone = items.every((i) => i.status === 'done' || i.status === 'error');
   useEffect(() => {
@@ -87,11 +96,12 @@ function RestartProgressModal({ items, onClose }: { items: RestartItem[]; onClos
   const doneCount = items.filter((i) => i.status === 'done').length;
   const errCount = items.filter((i) => i.status === 'error').length;
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1}>
-      <Text bold color={theme.accent}>
-        Rolling restart — {items.length} deployment{items.length !== 1 ? 's' : ''}
-      </Text>
-      <Box flexDirection="column" marginTop={1}>
+    <TitledBox
+      title="Rolling restart"
+      extra={`${items.length} deployment${items.length !== 1 ? 's' : ''}`}
+      width={width}
+    >
+      <Box flexDirection="column">
         {items.map((item) => (
           <Box key={item.name}>
             <Text color={item.status === 'done' ? 'green' : item.status === 'error' ? 'red' : theme.accent}>
@@ -104,7 +114,7 @@ function RestartProgressModal({ items, onClose }: { items: RestartItem[]; onClos
                     : '·'}
             </Text>
             <Text> {item.name}</Text>
-            {item.status !== 'pending' && <Text dimColor>  {item.status}</Text>}
+            {item.status !== 'pending' && <Text dimColor> {item.status}</Text>}
           </Box>
         ))}
       </Box>
@@ -112,18 +122,22 @@ function RestartProgressModal({ items, onClose }: { items: RestartItem[]; onClos
         {allDone ? (
           <Text>
             {doneCount > 0 ? `${doneCount} restarted` : ''}
-            {errCount > 0 ? `${doneCount > 0 ? ', ' : ''}${errCount} failed` : ''} — Enter/Esc to
-            close
+            {errCount > 0 ? `${doneCount > 0 ? ', ' : ''}${errCount} failed` : ''} — Enter/Esc to close
           </Text>
         ) : (
           <Text dimColor>Esc to dismiss (restart continues in background)</Text>
         )}
       </Box>
-    </Box>
+    </TitledBox>
   );
 }
 
-function LoadingModal({ message, tick, width, onQuit }: {
+function LoadingModal({
+  message,
+  tick,
+  width,
+  onQuit,
+}: {
   message: string | null;
   tick: number;
   width: number;
@@ -134,25 +148,40 @@ function LoadingModal({ message, tick, width, onQuit }: {
   const cycle = travel * 2;
   const raw = tick % cycle;
   const pos = raw <= travel ? raw : cycle - raw;
-  useInput((input) => { if (input === 'q') onQuit(); });
+  useInput((input) => {
+    if (input === 'q') onQuit();
+  });
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={2} paddingY={1} width={width}>
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor={theme.accent}
+      paddingX={2}
+      paddingY={1}
+      width={width}
+    >
       <Box>
         <Text color={theme.border}>{'─'.repeat(pos)}</Text>
-        <Text color={theme.accent} dimColor>░</Text>
+        <Text color={theme.accent} dimColor>
+          ░
+        </Text>
         <Text color={theme.accent}>▒</Text>
         <Text color={theme.accent}>▓</Text>
-        <Text bold color={theme.accent}>█</Text>
+        <Text bold color={theme.accent}>
+          █
+        </Text>
         <Text color={theme.accent}>▓</Text>
         <Text color={theme.accent}>▒</Text>
-        <Text color={theme.accent} dimColor>░</Text>
+        <Text color={theme.accent} dimColor>
+          ░
+        </Text>
         <Text color={theme.border}>{'─'.repeat(Math.max(0, inner - pos - SCAN_W))}</Text>
       </Box>
       <Box marginTop={1}>
         <Text>{message ?? 'Loading…'}</Text>
       </Box>
       <Box marginTop={1}>
-        <Text color={theme.muted}>q  quit</Text>
+        <Text color={theme.muted}>q quit</Text>
       </Box>
     </Box>
   );
@@ -160,10 +189,12 @@ function LoadingModal({ message, tick, width, onQuit }: {
 
 function ConfirmDiscard({
   pending,
+  width,
   onConfirm,
   onCancel,
 }: {
   pending: PendingAction;
+  width: number;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -173,13 +204,10 @@ function ConfirmDiscard({
   });
   const verb = pending.type === 'quit' ? 'Quit' : 'Continue';
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.error} paddingX={1}>
-      <Text bold color={theme.error}>
-        Discard unsaved changes?
-      </Text>
+    <TitledBox title="Discard unsaved changes?" width={width} color={theme.error} titleColor={theme.error}>
       <Text>You have unsaved edits. {verb} and lose them?</Text>
       <Text dimColor>y/Enter confirm · n/Esc cancel</Text>
-    </Box>
+    </TitledBox>
   );
 }
 
@@ -210,9 +238,7 @@ export function App() {
     dispatch({ type: 'setStatus', status: { kind: 'error', text: describeError(e) } });
   const setInfo = (text: string): void => dispatch({ type: 'setStatus', status: { kind: 'info', text } });
   const setAuthOrError = (e: unknown, retry: RetryAction): void =>
-    isAuthError(e)
-      ? dispatch({ type: 'showAuthError', message: describeError(e), retry })
-      : setError(e);
+    isAuthError(e) ? dispatch({ type: 'showAuthError', message: describeError(e), retry }) : setError(e);
 
   // ---- async data loaders -------------------------------------------------
   async function loadNamespaces(): Promise<void> {
@@ -311,14 +337,18 @@ export function App() {
       if (restart) {
         try {
           const names = await client.restartDeploymentsUsingSecret(namespace, secret);
-          note = names.length > 0 ? ` Restarted ${names.length} deployment(s).` : ' No dependent deployments.';
+          note =
+            names.length > 0 ? ` Restarted ${names.length} deployment(s).` : ' No dependent deployments.';
         } catch (e) {
           note = ` (restart failed: ${describeError(e)})`;
         }
       }
       const loaded = await client.readSecret(namespace, secret);
       dispatch({ type: 'loadedSecret', loaded });
-      dispatch({ type: 'setStatus', status: { kind: 'success', text: `Saved changes to the cluster.${note}` } });
+      dispatch({
+        type: 'setStatus',
+        status: { kind: 'success', text: `Saved changes to the cluster.${note}` },
+      });
     } catch (e) {
       setAuthOrError(e, { type: 'save' });
     } finally {
@@ -415,8 +445,7 @@ export function App() {
   const showFilter = state.mode.kind === 'filter' || state.filter.length > 0;
   // 2 rules + 1 list header + 1 footer (+1 filter line when shown)
   const listBodyRows = Math.max(1, middleRows - (showFilter ? 5 : 4));
-  const innerWidth = Math.max(20, size.columns - 2);
-  const ruleW = Math.max(1, size.columns);
+  const innerWidth = Math.max(20, size.columns - 4);
 
   useEffect(() => {
     dispatch({ type: 'setViewportRows', rows: listBodyRows });
@@ -496,11 +525,21 @@ export function App() {
   const runRetry = (retry: RetryAction): void => {
     dispatch({ type: 'closeMode' });
     switch (retry.type) {
-      case 'loadNamespaces': void loadNamespaces(); break;
-      case 'loadSecrets':    void loadSecrets(retry.namespace); break;
-      case 'loadSecret':     void loadSecret(retry.namespace, retry.name); break;
-      case 'save':           handleSave(); break;
-      case 'restart':        void performRestart(); break;
+      case 'loadNamespaces':
+        void loadNamespaces();
+        break;
+      case 'loadSecrets':
+        void loadSecrets(retry.namespace);
+        break;
+      case 'loadSecret':
+        void loadSecret(retry.namespace, retry.name);
+        break;
+      case 'save':
+        handleSave();
+        break;
+      case 'restart':
+        void performRestart();
+        break;
     }
   };
 
@@ -639,6 +678,15 @@ export function App() {
       if (input === '/') return dispatch({ type: 'openFilter' });
       if (key.escape && state.filter) return dispatch({ type: 'setFilter', value: '' });
 
+      const count = filteredEntries.length;
+      // Arrow navigation always works regardless of focusZone
+      if (key.upArrow) return dispatch({ type: 'listMove', delta: -1, count });
+      if (key.downArrow) return dispatch({ type: 'listMove', delta: 1, count });
+      if (key.pageUp) return dispatch({ type: 'listMove', delta: -state.viewportRows, count });
+      if (key.pageDown) return dispatch({ type: 'listMove', delta: state.viewportRows, count });
+      if (key.home) return dispatch({ type: 'listTo', index: 0, count });
+      if (key.end) return dispatch({ type: 'listTo', index: count - 1, count });
+
       if (state.focusZone === 'toolbar') {
         if (key.leftArrow || input === 'h') return dispatch({ type: 'toolbarMove', delta: -1 });
         if (key.rightArrow || input === 'l') return dispatch({ type: 'toolbarMove', delta: 1 });
@@ -647,22 +695,19 @@ export function App() {
       }
 
       // list zone
-      const count = filteredEntries.length;
-      if (key.upArrow || input === 'k') return dispatch({ type: 'listMove', delta: -1, count });
-      if (key.downArrow || input === 'j') return dispatch({ type: 'listMove', delta: 1, count });
-      if (key.leftArrow) return dispatch({ type: 'selectColumn', column: 'name' });
-      if (key.rightArrow) return dispatch({ type: 'selectColumn', column: 'value' });
-      if (key.pageUp) return dispatch({ type: 'listMove', delta: -state.viewportRows, count });
-      if (key.pageDown) return dispatch({ type: 'listMove', delta: state.viewportRows, count });
-      if (key.home) return dispatch({ type: 'listTo', index: 0, count });
-      if (key.end) return dispatch({ type: 'listTo', index: count - 1, count });
       if (key.return) {
         if (!selected) return;
-        if (state.selectedColumn === 'name') return beginEdit('name');
-        return dispatch({ type: 'openValueModal', entryId: selected.id });
+        if (isJson(selected.value))
+          return dispatch({ type: 'openValueModal', entryId: selected.id, sub: 'edit' });
+        return beginEdit('value');
       }
-      if (input === 'n') return beginEdit('name');
-      if (input === 'v') return beginEdit('value');
+      if (input === 'k') return beginEdit('name');
+      if (input === 'v') {
+        if (!selected) return;
+        if (isJson(selected.value))
+          return dispatch({ type: 'openValueModal', entryId: selected.id, sub: 'edit' });
+        return beginEdit('value');
+      }
       if (input === 'a') {
         if (state.filter) dispatch({ type: 'setFilter', value: '' });
         return dispatch({ type: 'addEntry' });
@@ -685,25 +730,72 @@ export function App() {
   const help =
     mode.kind === 'browse'
       ? state.focusZone === 'toolbar'
-        ? '←/→ select · Enter open/activate · Tab list · s save · r reload · x reset · T theme · q quit'
-        : '↑/↓ row · ←/→ col · Enter edit · Tab selectors · / search · n name · v value · a add · d del · s save · [/] col width · T theme · q quit'
+        ? '←/→ select · Enter open · Tab list · s save · r reload · x reset · T theme · q quit'
+        : '↑/↓ row · Enter edit · k key · v value · Tab toolbar · / search · a add · d del · s save · [/] col · T theme · q quit'
       : '';
 
-  function renderMiddle(): React.ReactNode {
+  function renderList(dim: boolean): React.ReactNode {
+    const boxTitle = state.currentSecret
+      ? state.currentNamespace
+        ? `${state.currentNamespace}/${state.currentSecret}`
+        : state.currentSecret
+      : 'no secret loaded';
+    return (
+      <TitledBox
+        title={boxTitle}
+        extra={
+          state.currentSecret
+            ? `${filteredEntries.length} key${filteredEntries.length === 1 ? '' : 's'}`
+            : undefined
+        }
+        width={size.columns}
+        height={middleRows}
+      >
+        {showFilter && (
+          <FilterBar
+            query={state.filter}
+            active={mode.kind === 'filter'}
+            matchCount={filteredEntries.length}
+            total={state.entries.length}
+            onChange={(v) => dispatch({ type: 'setFilter', value: v })}
+            onSubmit={() => dispatch({ type: 'closeMode' })}
+            onCancel={() => {
+              dispatch({ type: 'setFilter', value: '' });
+              dispatch({ type: 'closeMode' });
+            }}
+          />
+        )}
+        <SecretList
+          entries={filteredEntries}
+          original={state.original}
+          selectedIndex={selectedIndex}
+          rows={listBodyRows}
+          width={innerWidth}
+          focused={!dim && state.focusZone === 'list'}
+          editingId={editingId}
+          editingField={editingField}
+          emptyHint={state.filter ? 'no entries match the search' : undefined}
+          dim={dim}
+          nameColumnOffset={state.nameColumnOffset}
+          onCommitName={(id, key) => dispatch({ type: 'commitName', entryId: id, key })}
+          onCommitValue={(id, value) => dispatch({ type: 'commitValue', entryId: id, value })}
+          onCancelEdit={cancelEdit}
+        />
+      </TitledBox>
+    );
+  }
+
+  /** The floating modal for the current mode, or null when the plain list shows. */
+  function renderOverlayContent(): React.ReactNode {
     const modalWidth = Math.floor(size.columns * 0.75);
     const modalHeight = Math.floor(middleRows * 0.85);
+    const wideModalWidth = Math.floor(size.columns * 0.98);
+    const wideModalHeight = Math.floor(middleRows * 0.96);
 
     if (state.loading) {
       const loadingW = Math.min(Math.floor(size.columns * 0.55), 52);
       return (
-        <Box width="100%" height={middleRows} flexDirection="column" alignItems="center" justifyContent="center">
-          <LoadingModal
-            message={state.loadingMessage}
-            tick={ballTick}
-            width={loadingW}
-            onQuit={() => exit()}
-          />
-        </Box>
+        <LoadingModal message={state.loadingMessage} tick={ballTick} width={loadingW} onQuit={() => exit()} />
       );
     }
 
@@ -723,140 +815,118 @@ export function App() {
               ? state.currentNamespace
               : state.currentSecret;
         return (
-          <CenteredModal height={middleRows}>
-            <SelectList
-              title={titles[mode.which]}
-              items={items}
-              currentValue={current}
-              height={modalHeight}
-              onSelect={(v) => chooseFromList(mode.which, v)}
-              onCancel={() => dispatch({ type: 'closeMode' })}
-            />
-          </CenteredModal>
+          <SelectList
+            title={titles[mode.which]}
+            items={items}
+            currentValue={current}
+            width={modalWidth}
+            height={modalHeight}
+            onSelect={(v) => chooseFromList(mode.which, v)}
+            onCancel={() => dispatch({ type: 'closeMode' })}
+          />
         );
       }
       case 'valueModal': {
         const entry = state.entries.find((e) => e.id === mode.entryId);
         if (!entry) return null;
+        const wide = isJson(entry.value);
         return (
-          <CenteredModal height={middleRows}>
-            <ValueEditorModal
-              entry={entry}
-              sub={mode.sub}
-              width={modalWidth}
-              height={modalHeight}
-              onSetSub={(sub) => dispatch({ type: 'setModalSub', sub })}
-              onCommit={(id, value) => dispatch({ type: 'commitValue', entryId: id, value })}
-              onCancel={() => dispatch({ type: 'closeMode' })}
-            />
-          </CenteredModal>
+          <ValueEditorModal
+            entry={entry}
+            sub={mode.sub}
+            width={wide ? wideModalWidth : modalWidth}
+            height={wide ? wideModalHeight : modalHeight}
+            onSetSub={(sub) => dispatch({ type: 'setModalSub', sub })}
+            onCommit={(id, value) => dispatch({ type: 'commitValue', entryId: id, value })}
+            onCancel={() => dispatch({ type: 'closeMode' })}
+          />
         );
       }
       case 'confirmSave':
         return (
-          <CenteredModal height={middleRows}>
-            <DiffConfirmModal
-              changes={changes}
-              width={modalWidth}
-              height={modalHeight}
-              restartOnSave={state.restartOnSave}
-              onToggleRestart={() => dispatch({ type: 'toggleRestartOnSave' })}
-              onConfirm={() => {
-                const restart = state.restartOnSave;
-                dispatch({ type: 'closeMode' });
-                void performSave(restart);
-              }}
-              onCancel={() => dispatch({ type: 'closeMode' })}
-            />
-          </CenteredModal>
+          <DiffConfirmModal
+            changes={changes}
+            width={modalWidth}
+            height={modalHeight}
+            restartOnSave={state.restartOnSave}
+            onToggleRestart={() => dispatch({ type: 'toggleRestartOnSave' })}
+            onConfirm={() => {
+              const restart = state.restartOnSave;
+              dispatch({ type: 'closeMode' });
+              void performSave(restart);
+            }}
+            onCancel={() => dispatch({ type: 'closeMode' })}
+          />
         );
       case 'confirmDiscard':
         return (
-          <CenteredModal height={middleRows}>
-            <ConfirmDiscard
-              pending={mode.pending}
-              onConfirm={() => runPending(mode.pending)}
-              onCancel={() => dispatch({ type: 'closeMode' })}
-            />
-          </CenteredModal>
+          <ConfirmDiscard
+            pending={mode.pending}
+            width={modalWidth}
+            onConfirm={() => runPending(mode.pending)}
+            onCancel={() => dispatch({ type: 'closeMode' })}
+          />
         );
       case 'authError':
         return (
-          <CenteredModal height={middleRows}>
-            <AuthErrorModal
-              message={mode.message}
-              onRetry={() => runRetry(mode.retry)}
-              onLogin={() => void runGcloudLogin(mode.retry)}
-              onDismiss={() => dispatch({ type: 'closeMode' })}
-            />
-          </CenteredModal>
+          <AuthErrorModal
+            message={mode.message}
+            width={modalWidth}
+            onRetry={() => runRetry(mode.retry)}
+            onLogin={() => void runGcloudLogin(mode.retry)}
+            onDismiss={() => dispatch({ type: 'closeMode' })}
+          />
         );
       case 'themeSelect':
         return (
-          <CenteredModal height={middleRows}>
-            <SelectList
-              title="Theme"
-              items={THEME_NAMES.map((n) => ({ label: n, value: n }))}
-              currentValue={getCurrentThemeName()}
-              height={Math.min(THEME_NAMES.length + 4, modalHeight)}
-              onSelect={(name) => {
-                applyTheme(name);
-                saveThemeName(name);
-                dispatch({ type: 'closeMode' });
-                dispatch({ type: 'setStatus', status: { kind: 'info', text: `Theme: ${name}` } });
-              }}
-              onCancel={() => dispatch({ type: 'closeMode' })}
-            />
-          </CenteredModal>
+          <SelectList
+            title="Theme"
+            items={THEME_NAMES.map((n) => ({ label: n, value: n }))}
+            currentValue={getCurrentThemeName()}
+            width={modalWidth}
+            height={Math.min(THEME_NAMES.length + 4, modalHeight)}
+            onSelect={(name) => {
+              applyTheme(name);
+              saveThemeName(name);
+              dispatch({ type: 'closeMode' });
+              dispatch({ type: 'setStatus', status: { kind: 'info', text: `Theme: ${name}` } });
+            }}
+            onCancel={() => dispatch({ type: 'closeMode' })}
+          />
         );
       case 'restartProgress':
         return (
-          <CenteredModal height={middleRows}>
-            <RestartProgressModal
-              items={mode.items}
-              onClose={() => dispatch({ type: 'closeMode' })}
-            />
-          </CenteredModal>
+          <RestartProgressModal
+            items={mode.items}
+            width={modalWidth}
+            onClose={() => dispatch({ type: 'closeMode' })}
+          />
         );
-      default: {
-        return (
-          <Box flexDirection="column" flexGrow={1} width="100%">
-            <Text color={theme.border}>{'─'.repeat(ruleW)}</Text>
-            {showFilter && (
-              <FilterBar
-                query={state.filter}
-                active={mode.kind === 'filter'}
-                matchCount={filteredEntries.length}
-                total={state.entries.length}
-                onChange={(v) => dispatch({ type: 'setFilter', value: v })}
-                onSubmit={() => dispatch({ type: 'closeMode' })}
-                onCancel={() => {
-                  dispatch({ type: 'setFilter', value: '' });
-                  dispatch({ type: 'closeMode' });
-                }}
-              />
-            )}
-            <SecretList
-              entries={filteredEntries}
-              original={state.original}
-              selectedIndex={selectedIndex}
-              rows={listBodyRows}
-              width={innerWidth}
-              focused={state.focusZone === 'list'}
-              selectedColumn={state.selectedColumn}
-              editingId={editingId}
-              editingField={editingField}
-              emptyHint={state.filter ? 'no entries match the search' : undefined}
-              nameColumnOffset={state.nameColumnOffset}
-              onCommitName={(id, key) => dispatch({ type: 'commitName', entryId: id, key })}
-              onCommitValue={(id, value) => dispatch({ type: 'commitValue', entryId: id, value })}
-              onCancelEdit={cancelEdit}
-            />
-            <Text color={theme.border}>{'─'.repeat(ruleW)}</Text>
-          </Box>
-        );
-      }
+      default:
+        return null;
     }
+  }
+
+  function renderMiddle(): React.ReactNode {
+    const overlay = renderOverlayContent();
+    const base = renderList(overlay !== null);
+    if (!overlay) return base;
+    return (
+      <Box width={size.columns} height={middleRows} flexDirection="column">
+        {base}
+        <Box
+          position="absolute"
+          width={size.columns}
+          height={middleRows}
+          alignItems="center"
+          justifyContent="center"
+        >
+          <Box backgroundColor={theme.panel} flexDirection="column">
+            {overlay}
+          </Box>
+        </Box>
+      </Box>
+    );
   }
 
   return (

@@ -2,6 +2,7 @@ import React from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { EntryChange } from '../k8s/types.js';
 import { theme } from '../theme.js';
+import { TitledBox } from './TitledBox.js';
 
 interface DiffConfirmModalProps {
   changes: EntryChange[];
@@ -77,18 +78,8 @@ export function DiffConfirmModal({
   const overflow = changes.length - shown.length;
 
   return (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={theme.accent}
-      paddingX={1}
-      width="100%"
-      height={height}
-    >
-      <Text bold color={theme.accent}>
-        Review changes ({changes.length})
-      </Text>
-      <Box flexDirection="column" flexGrow={1} marginTop={1}>
+    <TitledBox title="Review changes" width={width} extra={`${changes.length}`} height={height}>
+      <Box flexDirection="column" flexGrow={1}>
         {changes.length === 0 ? (
           <Text dimColor>No changes to save.</Text>
         ) : (
@@ -104,10 +95,8 @@ export function DiffConfirmModal({
         {restartOnSave ? '[x]' : '[ ]'} Rolling-restart deployments using this secret
       </Text>
       <Text dimColor>
-        {changes.length > 0
-          ? 'y/Enter confirm · space toggle restart · n/Esc cancel'
-          : 'Esc to close'}
+        {changes.length > 0 ? 'y/Enter confirm · space toggle restart · n/Esc cancel' : 'Esc to close'}
       </Text>
-    </Box>
+    </TitledBox>
   );
 }

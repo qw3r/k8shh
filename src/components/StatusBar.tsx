@@ -9,8 +9,11 @@ interface StatusBarProps {
   help: string;
 }
 
-const statusColor = (kind: 'info' | 'error' | 'success'): string =>
-  kind === 'error' ? theme.error : kind === 'success' ? theme.success : 'gray';
+const statusBadge = (kind: 'info' | 'error' | 'success'): { label: string; bg: string } | null => {
+  if (kind === 'success') return { label: ' OKAY! ', bg: theme.success };
+  if (kind === 'error') return { label: ' ERROR ', bg: theme.error };
+  return null;
+};
 
 /** vim-style mode word shown in the accent block on the left. */
 const modeLabel = (kind: Mode['kind']): string =>
@@ -32,7 +35,7 @@ const modeLabel = (kind: Mode['kind']): string =>
 const keyColor = (key: string): string =>
   key === 's' ? theme.success : key === 'd' || key === 'x' ? theme.error : theme.accent;
 
-/** Render a ` · `-separated help string with keys highlighted, labels dim. */
+/** btop-style keybind bar: `[key] label` entries, key highlighted, space-grouped. */
 function HelpLine({ help }: { help: string }) {
   return (
     <Text wrap="truncate-end">
@@ -42,10 +45,12 @@ function HelpLine({ help }: { help: string }) {
         const label = sp === -1 ? '' : part.slice(sp);
         return (
           <React.Fragment key={i}>
-            {i > 0 ? <Text dimColor> · </Text> : null}
+            {i > 0 ? <Text>{'  '}</Text> : null}
+            <Text dimColor>[</Text>
             <Text bold color={keyColor(key)}>
               {key}
             </Text>
+            <Text dimColor>]</Text>
             <Text dimColor>{label}</Text>
           </React.Fragment>
         );
@@ -68,9 +73,25 @@ export function StatusBar({ state, dirty, help }: StatusBarProps) {
         {dirty ? <Text color={theme.warn}>● unsaved</Text> : <Text color={theme.muted}>○ clean</Text>}
       </Box>
       {state.status ? (
-        <Text color={statusColor(state.status.kind)} wrap="truncate-end">
-          {state.status.text}
-        </Text>
+        <Box>
+          {statusBadge(state.status.kind) ? (
+            <Text bold color="black" backgroundColor={statusBadge(state.status.kind)!.bg}>
+              {statusBadge(state.status.kind)!.label}
+            </Text>
+          ) : null}
+          <Text
+            color={
+              state.status.kind === 'error'
+                ? theme.error
+                : state.status.kind === 'success'
+                  ? theme.success
+                  : theme.muted
+            }
+            wrap="truncate-end"
+          >
+            {statusBadge(state.status.kind) ? ` ${state.status.text}` : state.status.text}
+          </Text>
+        </Box>
       ) : (
         <HelpLine help={help} />
       )}

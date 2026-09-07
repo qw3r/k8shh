@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Text, useInput } from 'ink';
 import { theme } from '../theme.js';
+import { TitledBox } from './TitledBox.js';
 
 export interface SelectItem {
   label: string;
@@ -12,6 +13,7 @@ interface SelectListProps {
   title: string;
   items: SelectItem[];
   currentValue?: string | null;
+  width: number;
   height?: number;
   isActive?: boolean;
   onSelect: (value: string) => void;
@@ -25,6 +27,7 @@ export function SelectList({
   title,
   items,
   currentValue,
+  width,
   height = 10,
   isActive = true,
   onSelect,
@@ -75,10 +78,7 @@ export function SelectList({
   const visible = filtered.slice(start, start + height);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} width="100%">
-      <Text bold color={theme.accent}>
-        {title}
-      </Text>
+    <TitledBox title={title} width={width} extra={`${filtered.length}`}>
       <Text dimColor>/ {query.length > 0 ? query : <Text dimColor>type to filter</Text>}</Text>
       {visible.length === 0 ? (
         <Text dimColor>no matches</Text>
@@ -88,7 +88,12 @@ export function SelectList({
           const selected = idx === safeIndex;
           const isCurrent = it.value === currentValue;
           return (
-            <Text key={it.value} inverse={selected} wrap="truncate-end">
+            <Text
+              key={it.value}
+              backgroundColor={selected ? theme.accent : undefined}
+              color={selected ? theme.on : undefined}
+              wrap="truncate-end"
+            >
               {selected ? '› ' : '  '}
               {it.label}
               {isCurrent ? ' (current)' : ''}
@@ -97,7 +102,7 @@ export function SelectList({
           );
         })
       )}
-      <Text dimColor>{filtered.length} item{filtered.length === 1 ? '' : 's'} · ↑/↓ · Enter · Esc</Text>
-    </Box>
+      <Text dimColor>↑/↓ move · Enter select · Esc cancel</Text>
+    </TitledBox>
   );
 }

@@ -65,7 +65,6 @@ export interface AppState {
   focusZone: FocusZone;
   toolbarIndex: number;
   selectedIndex: number;
-  selectedColumn: 'name' | 'value';
   filter: string;
   viewportRows: number;
   mode: Mode;
@@ -90,7 +89,6 @@ export const initialState: AppState = {
   focusZone: 'toolbar',
   toolbarIndex: 0,
   selectedIndex: 0,
-  selectedColumn: 'name',
   filter: '',
   viewportRows: 10,
   mode: { kind: 'browse' },
@@ -117,7 +115,6 @@ export type Action =
   | { type: 'setToolbarIndex'; index: number }
   | { type: 'listMove'; delta: number; count?: number }
   | { type: 'listTo'; index: number; count?: number }
-  | { type: 'selectColumn'; column: 'name' | 'value' }
   | { type: 'setFilter'; value: string }
   | { type: 'openFilter' }
   | { type: 'setViewportRows'; rows: number }
@@ -128,7 +125,7 @@ export type Action =
   | { type: 'beginEditValue'; entryId: string }
   | { type: 'commitName'; entryId: string; key: string }
   | { type: 'commitValue'; entryId: string; value: string }
-  | { type: 'openValueModal'; entryId: string }
+  | { type: 'openValueModal'; entryId: string; sub?: 'view' | 'edit' }
   | { type: 'setModalSub'; sub: 'view' | 'edit' }
   | { type: 'addEntry' }
   | { type: 'deleteEntry'; entryId: string }
@@ -185,7 +182,6 @@ export function reducer(state: AppState, action: Action): AppState {
         original: action.loaded.entries,
         entries,
         selectedIndex: 0,
-        selectedColumn: 'name',
         filter: '',
         focusZone: action.focusList === false ? state.focusZone : 'list',
         mode: { kind: 'browse' },
@@ -233,9 +229,6 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, selectedIndex: clamp(action.index, 0, Math.max(0, count - 1)) };
     }
 
-    case 'selectColumn':
-      return { ...state, focusZone: 'list', selectedColumn: action.column };
-
     case 'setFilter':
       return { ...state, filter: action.value, selectedIndex: 0 };
 
@@ -275,7 +268,7 @@ export function reducer(state: AppState, action: Action): AppState {
       };
 
     case 'openValueModal':
-      return { ...state, mode: { kind: 'valueModal', entryId: action.entryId, sub: 'view' } };
+      return { ...state, mode: { kind: 'valueModal', entryId: action.entryId, sub: action.sub ?? 'view' } };
 
     case 'setModalSub': {
       if (state.mode.kind !== 'valueModal') return state;
@@ -289,7 +282,6 @@ export function reducer(state: AppState, action: Action): AppState {
         ...state,
         entries,
         selectedIndex: entries.length - 1,
-        selectedColumn: 'name',
         focusZone: 'list',
         mode: { kind: 'editName', entryId: entry.id },
       };

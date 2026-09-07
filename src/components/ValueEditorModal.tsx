@@ -4,7 +4,7 @@ import type { Entry } from '../k8s/types.js';
 import { isJson, minify, pretty } from '../util/json.js';
 import { MultilineEditor } from './MultilineEditor.js';
 import { highlightJsonLine } from '../util/jsonHighlight.js';
-import { theme } from '../theme.js';
+import { TitledBox } from './TitledBox.js';
 
 interface ValueEditorModalProps {
   entry: Entry;
@@ -69,27 +69,13 @@ export function ValueEditorModal({
   const viewLines = lines.slice(viewStart, viewStart + editorHeight);
 
   return (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor={theme.accent}
-      paddingX={1}
-      width="100%"
+    <TitledBox
+      title={`Value · ${entry.key.trim() === '' ? '(unnamed)' : entry.key}`}
+      extra={`${json ? 'JSON' : 'text'}${entry.binary ? ' · binary (read-only)' : ''} · ${sub === 'edit' ? 'EDIT' : 'VIEW'}`}
+      width={width}
       height={height}
     >
-      <Box justifyContent="space-between">
-        <Text bold color={theme.accent} wrap="truncate-end">
-          Value · {entry.key.trim() === '' ? '(unnamed)' : entry.key}
-        </Text>
-        <Text>
-          {json ? <Text color={theme.accent}>JSON</Text> : <Text dimColor>text</Text>}
-          {entry.binary ? <Text color={theme.error}> binary (read-only)</Text> : null}
-          {'  '}
-          <Text dimColor>{sub === 'edit' ? 'EDIT' : 'VIEW'}</Text>
-        </Text>
-      </Box>
-
-      <Box flexDirection="column" flexGrow={1} marginTop={1}>
+      <Box flexDirection="column" flexGrow={1}>
         {sub === 'edit' ? (
           <MultilineEditor
             value={draft}
@@ -119,6 +105,6 @@ export function ValueEditorModal({
           ? `${entry.binary ? '' : 'e edit · '}${json ? 'p pretty · m minify · ' : ''}↑/↓ scroll · Enter/s save · Esc cancel`
           : 'type · arrows move · Enter newline · Esc back to view'}
       </Text>
-    </Box>
+    </TitledBox>
   );
 }

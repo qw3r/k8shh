@@ -11,11 +11,11 @@ export type EditingField = 'name' | 'value' | null;
 interface SecretRowProps {
   entry: Entry;
   selected: boolean;
-  selectedColumn: 'name' | 'value';
   status: RowStatus;
   nameWidth: number;
   valueWidth: number;
   editing: EditingField;
+  dim?: boolean;
   onCommitName: (id: string, key: string) => void;
   onCommitValue: (id: string, value: string) => void;
   onCancelEdit: () => void;
@@ -34,7 +34,7 @@ function marker(status: RowStatus): { ch: string; color?: string } {
   }
 }
 
-function ValuePreview({ entry, highlight }: { entry: Entry; highlight: boolean }) {
+function ValuePreview({ entry, highlight, dim }: { entry: Entry; highlight: boolean; dim?: boolean }) {
   if (entry.binary) {
     return (
       <Text dimColor inverse={highlight} wrap="truncate-end">
@@ -44,8 +44,8 @@ function ValuePreview({ entry, highlight }: { entry: Entry; highlight: boolean }
   }
   const oneLine = entry.value.replace(/\n/g, '↵');
   return (
-    <Text inverse={highlight} wrap="truncate-end">
-      {isJson(entry.value) ? <Text color={theme.syntax.key}>{'{} '}</Text> : null}
+    <Text inverse={highlight} dimColor={dim} wrap="truncate-end">
+      {isJson(entry.value) ? <Text color={dim ? undefined : theme.syntax.key}>{'{} '}</Text> : null}
       {oneLine.length > 0 ? oneLine : <Text dimColor>(empty)</Text>}
     </Text>
   );
@@ -55,22 +55,24 @@ function ValuePreview({ entry, highlight }: { entry: Entry; highlight: boolean }
 export function SecretRow({
   entry,
   selected,
-  selectedColumn,
   status,
   nameWidth,
   valueWidth,
   editing,
+  dim,
   onCommitName,
   onCommitValue,
   onCancelEdit,
 }: SecretRowProps) {
   const m = marker(status);
-  const focusName = selected && selectedColumn === 'name';
-  const focusValue = selected && selectedColumn === 'value';
   return (
     <Box>
-      <Text color={selected ? theme.accent : undefined}>{selected ? '▎' : ' '}</Text>
-      <Text color={m.color}>{m.ch} </Text>
+      <Text color={selected && !dim ? theme.accent : undefined} dimColor={dim}>
+        {selected && !dim ? '▌' : ' '}
+      </Text>
+      <Text color={dim ? undefined : m.color} dimColor={dim}>
+        {m.ch}{' '}
+      </Text>
       <Box width={nameWidth}>
         {editing === 'name' ? (
           <TextField
@@ -80,9 +82,9 @@ export function SecretRow({
           />
         ) : (
           <Text
-            inverse={focusName}
-            bold={selected && !focusName}
-            color={entry.key.trim() === '' ? 'red' : undefined}
+            bold={selected && !dim}
+            color={dim ? undefined : entry.key.trim() === '' ? 'red' : selected ? theme.accent : undefined}
+            dimColor={dim}
             wrap="truncate-end"
           >
             {entry.key.trim() === '' ? '(unnamed)' : entry.key}
@@ -98,7 +100,7 @@ export function SecretRow({
             onCancel={onCancelEdit}
           />
         ) : (
-          <ValuePreview entry={entry} highlight={focusValue} />
+          <ValuePreview entry={entry} highlight={false} dim={dim} />
         )}
       </Box>
     </Box>
