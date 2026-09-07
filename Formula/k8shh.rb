@@ -1,10 +1,10 @@
 class K8shh < Formula
   desc "Interactive Kubernetes secret editor (Ink/Yoga TUI)"
   homepage "https://github.com/qw3r/k8shh"
-  url "https://github.com/qw3r/k8shh/releases/download/v2.0.0/k8shh-2.0.0.tar.gz"
-  sha256 "64da123323802ce3045d9e80d239983002de8c83e86f34505f1802d8771d0623"
+  url "https://github.com/qw3r/k8shh/releases/download/v2.1.0/k8shh-2.1.0.tar.gz"
+  sha256 "08e045289f3404890db827abbc7e6c0812c2daff69d080e7ea7b68954088e49b"
   license "MIT"
-  version "2.0.0"
+  version "2.1.0"
 
   depends_on "node"
 
