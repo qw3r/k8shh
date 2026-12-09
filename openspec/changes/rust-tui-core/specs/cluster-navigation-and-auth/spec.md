@@ -1,0 +1,47 @@
+# Cluster Navigation and Authentication
+
+## Purpose
+
+Defines lazy kubeconfig loading, startup and context switching semantics, namespace and Opaque secret discovery, typeahead selection pickers, authentication error detection, and the `gcloud auth login` retry flow.
+
+## ADDED Requirements
+
+### Requirement: Lazy Kubeconfig Loading and API Timeouts
+The application SHALL read the user's default kubeconfig (`$KUBECONFIG` colon-separated merge or `~/.kube/config`) without eagerly connecting or executing auth plugins during initialization, and SHALL apply a 30-second read timeout to cluster API requests.
+
+#### Scenario: Initialization defers network and exec plugin calls
+- **WHEN** the application starts
+- **THEN** it reads the kubeconfig file and lists declared contexts (`name`, `cluster`, `user`) before attempting cluster connections
+
+### Requirement: Startup Resolution and Transactional Context Switching
+On startup, the application SHALL resolve the initial context, namespace, and secret using persisted selection when valid, falling back to kubeconfig defaults. Switching contexts MUST be transactional so a failed switch preserves the previous connection.
+
+#### Scenario: Persisted selection restored on startup
+- **WHEN** `last-selection.json` specifies a context that still exists in kubeconfig
+- **THEN** the application selects that context, prefers the persisted namespace if matching, and auto-loads the persisted secret if both context and namespace match
+
+#### Scenario: Context switch preserves state on failure
+- **WHEN** building the new context's client fails
+- **THEN** the previous active context and client remain intact and an error status is shown
+
+### Requirement: Namespace and Opaque Secret Discovery
+The application SHALL list namespaces sorted ascending and list only `Opaque` secrets sorted ascending, always excluding names ending in `"-backup"` plus any configured `exclude_suffixes`.
+
+#### Scenario: Secret list filtering and sorting
+- **WHEN** secrets are loaded for a namespace
+- **THEN** only `type=Opaque` secrets are returned sorted ascending, excluding `"-backup"` and configured suffixes
+
+### Requirement: Typeahead Selection Pickers
+Context, Namespace, and Secret pickers SHALL provide live case-insensitive substring filtering, keyboard navigation, a `(current)` marker, and dirty-state protection when switching away from unsaved edits.
+
+#### Scenario: Filtering and selecting in a picker
+- **WHEN** a `Select` picker is open
+- **THEN** the current active value is pre-selected with `" (current)"`, typing filters case-insensitively, and selecting a different item while dirty opens `ConfirmDiscard`
+
+### Requirement: Authentication Error Detection, Redaction, and Recovery
+The application SHALL detect expired credentials or exec-plugin failures and present an `AuthError` modal supporting retry and `gcloud auth login` re-authentication.
+
+#### Scenario: Auth error triggers modal with retry action
+- **WHEN** a cluster operation fails with HTTP 401, a client authentication error, or an error chain containing `"exec plugin"` or `"gke-gcloud-auth-plugin"`
+- **THEN** the `AuthError` modal opens preserving the failed operation
+- **AND** pressing `Enter` or `r` retries the operation, `l` runs `gcloud auth login` after suspending the TUI, and `Esc` dismisses the modal
