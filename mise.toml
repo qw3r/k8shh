@@ -1,54 +1,34 @@
 [tools]
-node = "24"
-
-[tasks.install]
-description = "Install npm dependencies"
-run = "npm install"
+rust = "stable"
 
 [tasks.dev]
-description = "Run the TUI (interactive; no file watching)"
-run = "npm run dev"
+description = "Run the TUI (debug build)"
+run = "cargo run"
 
 [tasks.start]
-description = "Run the TUI"
-run = "npm run start"
+description = "Run the TUI (debug build)"
+run = "cargo run"
 
 [tasks.typecheck]
-description = "Type-check with tsc (no emit)"
-run = "npm run typecheck"
+description = "Check compilation without producing binaries"
+run = "cargo check"
 
 [tasks.build]
-description = "Compile TypeScript to dist/"
-run = "npm run build"
+description = "Build debug binary"
+run = "cargo build"
+
+[tasks."build:release"]
+description = "Build optimized release binary"
+run = "cargo build --release"
 
 [tasks.test]
 description = "Run unit tests"
-run = "npm test"
+run = "cargo test"
+
+[tasks.lint]
+description = "Run clippy lints across all targets"
+run = "cargo clippy --all-targets"
 
 [tasks.fmt]
-description = "Format sources with prettier"
-run = "npm run fmt"
-
-[tasks."build:bundle"]
-description = "Bundle the CLI into one self-contained file (dist/k8shh.mjs)"
-run = "npm run build:bundle"
-
-[tasks."release:build"]
-description = "Build the self-contained release tarball + sha256"
-run = ["npm run build:bundle", "node scripts/package-release.mjs"]
-
-[tasks."release:formula"]
-description = "Regenerate the Homebrew formula from the built tarball"
-run = "node scripts/update-formula.mjs"
-
-[tasks."release:patch"]
-description = "Bump patch version and create a vX.Y.Z git tag"
-run = "npm version patch -m 'release: v%s'"
-
-[tasks."release:minor"]
-description = "Bump minor version and create a vX.Y.Z git tag"
-run = "npm version minor -m 'release: v%s'"
-
-[tasks."release:major"]
-description = "Bump major version and create a vX.Y.Z git tag"
-run = "npm version major -m 'release: v%s'"
+description = "Format Rust sources with rustfmt"
+run = "cargo fmt"

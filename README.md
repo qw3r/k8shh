@@ -1,12 +1,12 @@
 # k8shh
 
-Interactive Kubernetes **secret editor** in your terminal, built with [Ink](https://github.com/vadimdemedes/ink) (React + Yoga flexbox) and the official [`@kubernetes/client-node`](https://github.com/kubernetes-client/javascript) SDK.
+Interactive Kubernetes **secret editor** in your terminal, built in Rust with [Ratatui](https://ratatui.rs/), [Crossterm](https://docs.rs/crossterm), [kube-rs](https://kube.rs/), and [Tokio](https://tokio.rs/).
 
 It treats a Secret's `data` keys as an application's environment variables: pick a context → namespace → secret, then edit each `NAME = VALUE` pair. Large/JSON values can be opened in a fullscreen modal, pretty-printed, and edited. Saving shows a diff and writes back **only the changed keys** via a merge patch.
 
 ## Install (Homebrew)
 
-Releases ship a single self-contained bundle; Homebrew only adds Node as a dependency. Once a release is published:
+Releases ship prebuilt native binaries for macOS (Apple Silicon & Intel) and Linux (x86_64). Once a release is published:
 
 ```sh
 brew tap qw3r/k8shh https://github.com/qw3r/k8shh
@@ -16,25 +16,28 @@ brew install k8shh
 ## Requirements
 
 - A working `kubectl` context (this app reads your default kubeconfig — the same `$KUBECONFIG` / `~/.kube/config` that kubectl uses). No cluster credentials are stored by this tool.
-- [mise](https://mise.jdx.dev) to manage the toolchain (pins Node 24 LTS).
+- Rust toolchain (managed via [mise](https://mise.jdx.dev) or `rustup`) if building from source.
 
 ## Getting started
 
 ```sh
-mise install        # installs Node 24 (from mise.toml)
-mise run install    # npm install
-mise run dev        # launch the TUI
+mise install        # installs stable Rust (from mise.toml)
+mise run dev        # cargo run
 ```
 
 Other tasks:
 
 ```sh
-mise run start      # launch the TUI (alias of dev)
-mise run typecheck  # tsc --noEmit
-mise run build      # compile to dist/
-mise run test       # unit tests
-mise run fmt        # prettier
+mise run start          # cargo run (alias of dev)
+mise run typecheck      # cargo check
+mise run build          # cargo build
+mise run build:release  # cargo build --release
+mise run test           # cargo test
+mise run lint           # cargo clippy --all-targets
+mise run fmt            # cargo fmt
 ```
+
+You can also run Cargo directly (`cargo run`, `cargo test`, `cargo clippy --all-targets`, `cargo fmt`).
 
 ## Keybindings
 
@@ -52,20 +55,14 @@ Save confirm: `y`/`Enter` to apply · `n`/`Esc` to cancel.
 
 ## Releasing
 
-A release is a single **self-contained** ESM bundle (`k8shh.mjs`, ~2 MB) with Ink, React, Yoga (WASM), and the Kubernetes client inlined — no `npm install` at install time; only Node is required at runtime.
+Releases are built by GitHub Actions (`.github/workflows/release.yml`) on `v*` tag pushes. It compiles release binaries for `aarch64-apple-darwin`, `x86_64-apple-darwin`, and `x86_64-unknown-linux-gnu`, packages `.tar.gz` + `.sha256` artifacts, creates a **draft** GitHub release, and updates `Formula/k8shh.rb` on the default branch.
 
-Build and inspect locally:
+To cut a release:
 
-```sh
-mise run release:build    # -> dist/k8shh-<version>.tar.gz (+ .sha256)
-mise run release:formula  # regenerate Formula/k8shh.rb from that tarball
-```
-
-Cut a release (semantic versioning) and push the tag:
-
-```sh
-mise run release:patch    # or release:minor / release:major  (npm version -> vX.Y.Z tag)
-git push --follow-tags
-```
-
-Pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml`, which builds the self-contained tarball, creates a **draft** GitHub release with the artifact + checksum, and commits the regenerated Homebrew formula to the default branch. Review and publish the draft to make `brew install` work.
+1. Bump `version` in `Cargo.toml` and commit.
+2. Tag and push:
+   ```sh
+   git tag vX.Y.Z
+   git push --follow-tags
+   ```
+3. Review and publish the draft release on GitHub to make `brew install` live.
