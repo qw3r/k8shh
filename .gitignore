@@ -1,25 +1,10 @@
-# Dependencies
-node_modules/
-.pnp
-.pnp.js
-
-# Build output
+# Rust build output
+target/
 dist/
-build/
-out/
-*.tsbuildinfo
 
 # Logs
 logs/
 *.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-
-# Test / coverage
-coverage/
-.nyc_output/
 
 # Secrets & credentials (never commit) — this tool edits Kubernetes secrets
 .env
