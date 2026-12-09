@@ -1,0 +1,51 @@
+# cli-and-terminal-lifecycle Specification
+
+## Purpose
+Defines the command-line interface, interactive TTY requirement, terminal setup and teardown guarantees, responsive main screen layout, status and loading overlays, and floating dimmed modal framing.
+
+## Requirements
+
+### Requirement: CLI Flags and TTY Guard
+The application SHALL parse CLI flags before checking for an interactive terminal, supporting version display and help output. It MUST refuse to start the TUI when stdout is not a TTY.
+
+#### Scenario: Version and help flags work without a TTY
+- **WHEN** the user invokes `k8shh -v`, `k8shh --version`, `k8shh -h`, or `k8shh --help` with stdout redirected
+- **THEN** the application prints the version or help text and exits with code `0`
+
+#### Scenario: Non-TTY launch fails cleanly
+- **WHEN** the user invokes `k8shh` while stdout is not an interactive TTY
+- **THEN** the application writes `"k8shh requires an interactive terminal (TTY)."` to stderr and exits with code `1`
+
+### Requirement: Terminal Setup, Event Handling, and Teardown
+The application SHALL configure raw mode, alternate screen, bracketed paste, and mouse capture on startup, and MUST restore the terminal state cleanly on normal exit, panic, or `SIGINT`.
+
+#### Scenario: Graceful exit and panic restoration
+- **WHEN** the application exits normally, receives `SIGINT`, or encounters a panic
+- **THEN** raw mode is disabled, mouse capture and bracketed paste are disabled, the cursor is shown, and the alternate screen is exited
+
+### Requirement: Minimum Terminal Size and Responsive 3-Band Layout
+The main screen SHALL render a 3-band vertical layout inside terminals of at least `40×10` cells: a 2-row toolbar, a rounded titled middle panel, and a 2-row status/keybind bar. Below `40×10`, it MUST display a centered size warning.
+
+#### Scenario: Terminal smaller than minimum dimensions
+- **WHEN** terminal width is less than `40` or height is less than `10`
+- **THEN** the screen displays only the centered message `"Terminal too small (<w>×<h>, min 40×10)"`
+
+#### Scenario: Middle titled panel and status bar
+- **WHEN** the main screen renders
+- **THEN** the middle panel uses a btop-style rounded border titled `╭─ <ns>/<sec> · <N> key(s) ───╮` (or `no secret loaded`)
+- **AND** status bar row 0 shows the active mode badge, secret name (or `—`), and right-aligned `● unsaved` or `○ clean`
+
+### Requirement: Status Messages and Blocking Loading Overlay
+The application SHALL auto-dismiss informational and success status messages after 3 seconds while keeping error messages sticky, and SHALL display a blocking animated loading modal during asynchronous startup and cluster operations.
+
+#### Scenario: Blocking KITT loading modal
+- **WHEN** an asynchronous load or save is in progress
+- **THEN** a centered rounded modal renders a 7-cell ping-pong scanner bar (`░▒▓█▓▒░` advancing every 60ms), the loading message, and `^q quit`
+- **AND** all input except quit is ignored while loading
+
+### Requirement: Floating Dimmed Modals and Mouse Wheel Scrolling
+When any overlay modal or loading screen is active, the application SHALL dim the underlying secret list and render the modal centered over the middle panel. Mouse wheel scroll events MUST scroll the active list or scrollable modal.
+
+#### Scenario: Overlay modal framing
+- **WHEN** a modal overlay opens
+- **THEN** the underlying list is dimmed and the modal renders centered over the middle panel
