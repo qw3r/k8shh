@@ -4,57 +4,53 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
-Toolchain is managed by [mise](https://mise.jdx.dev) (pins Node 24 LTS via `mise.toml`).
+Toolchain is managed by [mise](https://mise.jdx.dev) (pins stable Rust via `mise.toml`) or standard `rustup`/`cargo`.
 
 ```sh
-mise install          # install Node 24
-npm install           # install dependencies
-
-npm run dev           # launch the TUI (via tsx, no build needed)
-npm run typecheck     # tsc --noEmit
-npm run build         # compile to dist/ (tsc only; not the bundle)
-npm run build:bundle  # build self-contained dist/k8shh.mjs (esbuild, for releases)
-npm run test          # run all *.test.ts files via Node's built-in test runner
-npm run fmt           # prettier
+mise install          # install stable Rust toolchain
+mise run dev          # cargo run (launch the TUI)
+mise run typecheck    # cargo check
+mise run build        # cargo build
+mise run build:release # cargo build --release
+mise run test         # cargo test
+mise run lint         # cargo clippy --all-targets
+mise run fmt          # cargo fmt
 ```
 
-Run a single test file:
+Run a specific unit test or module's tests:
 ```sh
-node --import tsx --test src/k8s/secrets.test.ts
+cargo test k8s::secrets
 ```
 
-Release workflow (creates and pushes a version tag, then CI handles the rest):
+Release workflow (creates a draft GitHub release with native tarballs and updates `Formula/k8shh.rb`):
 ```sh
-mise run release:patch   # or release:minor / release:major
-git pull --rebase && git push --follow-tags
+# Bump version in Cargo.toml, commit, then:
+git tag vX.Y.Z
+git push --follow-tags
 ```
 
 ## Architecture
 
-This is an [Ink](https://github.com/vadimdemedes/ink) TUI (React + Yoga flexbox, runs in the terminal). The app is a thin React tree driven by a single `useReducer` store — no external state library.
+This is a Rust terminal application built with [Ratatui](https://ratatui.rs/) and [Crossterm](https://docs.rs/crossterm) on top of [Tokio](https://tokio.rs/) and [kube-rs](https://kube.rs/) (using `rustls-tls`). State is driven by a pure reducer (`state::store::reduce`) over `AppState` and `Action`.
 
-**Data flow:**
-1. `src/cli.tsx` — entry point. Handles `--version`/`--help`, switches to the alternate screen buffer, renders `<App />`.
-2. `src/app.tsx` — root component. Owns the `useReducer(reducer, initialState)` instance and all async side effects (cluster API calls). Dispatches actions into the store; never mutates state directly.
-3. `src/state/store.ts` — pure reducer + `AppState` type. All UI state lives here: cluster selection, the `Mode` state machine (which overlay is active), the entry working copy vs. pristine snapshot, selection, filters, viewport size.
-4. `src/k8s/client.ts` — `K8sClient` class wrapping `@kubernetes/client-node`. The UI never calls the SDK directly. Loads kubeconfig the same way `kubectl` does.
-5. `src/k8s/secrets.ts` — pure functions for decoding/encoding secret data, diff/change computation, and building the JSON merge patch. Only changed keys are patched.
-6. `src/k8s/types.ts` — shared types (`Entry`, `LoadedSecret`, `EntryChange`, `MergePatchBody`).
+**Directory layout (`src/`):**
+- `src/main.rs` — binary entry point (`k8shh`), CLI flags, terminal setup/teardown, and async event loop.
+- `src/lib.rs` — library crate root exporting `k8s`, `state`, `theme`, and `util`.
+- `src/theme.rs` — built-in color themes (`Theme`, `SyntaxTheme`, `resolve_theme`, `apply_theme`).
+- `src/k8s/client.rs` — `K8sClient` wrapping `kube::Client` (loads default kubeconfig like `kubectl`). The UI never calls `kube` directly.
+- `src/k8s/secrets.rs` — pure functions for decoding/encoding secret data, diff computation (`compute_changes`), duplicate key detection, and building JSON merge patches (`build_merge_patch`). Only changed keys are patched.
+- `src/k8s/types.rs` — shared domain types (`Entry`, `SecretRef`, `ContextInfo`, `LoadedSecret`, `EntryChange`, `MergePatchBody`).
+- `src/state/store.rs` — `AppState`, `Action`, `Mode` state machine, and pure `reduce(&mut AppState, Action)`.
+- `src/state/config.rs` — loads `~/.config/k8shh/config.toml` via `toml`/`serde`, seeding a commented default on first run. Controls excluded secret suffixes and saved theme.
+- `src/state/persistence.rs` — saves/restores per-context namespace & secret selections in `~/.config/k8shh/last-selection.json`.
+- `src/util/json.rs` — JSON detection, pretty-printing, and minifying helpers.
+- `src/util/json_highlight.rs` — syntax highlighting for JSON values into Ratatui `Line<'static>`.
 
-**Mode state machine (`Mode` in `store.ts`):**
-The `mode` field drives which overlay consumes keyboard input. `browse` is the default; other modes (`select`, `editName`, `editValue`, `valueModal`, `confirmSave`, `confirmDiscard`, `filter`) each have exclusive input control — only one is active at a time.
+**Mode state machine (`Mode` in `src/state/store.rs`):**
+`AppState::mode` drives which overlay or view consumes keyboard input. `Mode::Browse` is the default; modal/editing variants (`Filter`, `Select`, `EditName`, `EditValue`, `ValueModal`, `ConfirmSave`, `ConfirmDiscard`, `AuthError`, `RestartProgress`, `ThemeSelect`) each hold exclusive input control.
 
 **Entry identity:**
-`Entry.id` is a stable process-unique id (not the key) used for React keys and selection. `Entry.originalKey` tracks the key as loaded from the cluster (`null` = newly added). This lets the diff and merge-patch logic distinguish renames from add+delete.
+`Entry.id` is a stable process-unique ID used for selection tracking. `Entry.original_key` tracks the key as loaded from the cluster (`None` = newly added), allowing diff and merge-patch logic to distinguish renames from add+delete.
 
-**Persistence (`src/state/`):**
-- `config.ts` — loads `~/.config/k8shh/config.toml` (TOML via `smol-toml`). Seeds a commented default on first run. Controls which secret name suffixes are hidden.
-- `persistence.ts` — saves/restores the last context + namespace + secret selection to `~/.config/k8shh/last-selection.json`.
-
-**Components (`src/components/`):** Each is a focused Ink component. `SecretList` renders the key/value table with inline editing via `TextField`/`MultilineEditor`. `ValueEditorModal` is the fullscreen per-entry editor. `DiffConfirmModal` shows the diff before write. `SelectList` handles context/namespace/secret picking. `FilterBar` handles the `/`-triggered search. `ConfirmDiscard` is a small inline component defined directly in `app.tsx` (not in `src/components/`).
-
-**Modal pattern:** Modals are not overlay portals — they replace the middle section entirely. `renderMiddle()` in `app.tsx` switches on `mode.kind` and returns the appropriate component. Adding a new modal means: (1) add a new `kind` to the `Mode` union in `store.ts`, (2) add actions/reducer cases as needed, (3) add a `case` in `renderMiddle()`.
-
-**Error handling:** `describeError(err)` in `src/k8s/client.ts` is the canonical helper for turning SDK/fetch errors into strings. Async errors in `app.tsx` call `setError(e)` which dispatches `setStatus` with `kind: 'error'` — errors are shown in `StatusBar`, not in a modal.
-
-**Build:** `tsc` compiles to `dist/`. For distribution, `scripts/bundle.mjs` uses esbuild to produce a single self-contained ESM bundle (`dist/k8shh.mjs`) with all dependencies inlined, including Yoga WASM.
+**Error handling:**
+`describe_error(&anyhow::Error)` in `src/k8s/client.rs` is the canonical helper for formatting `kube` / cluster errors, and `is_auth_error` detects expired credentials so the UI can enter `Mode::AuthError` with a `RetryAction`.

@@ -1,20 +1,29 @@
 class K8shh < Formula
-  desc "Interactive Kubernetes secret editor (Ink/Yoga TUI)"
+  desc "Interactive Kubernetes secret editor (Ratatui TUI)"
   homepage "https://github.com/qw3r/k8shh"
-  url "https://github.com/qw3r/k8shh/releases/download/v2.1.0/k8shh-2.1.0.tar.gz"
-  sha256 "08e045289f3404890db827abbc7e6c0812c2daff69d080e7ea7b68954088e49b"
-  license "MIT"
   version "2.1.0"
+  license "MIT"
 
-  depends_on "node"
+  on_macos do
+    on_arm do
+      url "https://github.com/qw3r/k8shh/releases/download/v2.1.0/k8shh-2.1.0-aarch64-apple-darwin.tar.gz"
+      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+    end
+    on_intel do
+      url "https://github.com/qw3r/k8shh/releases/download/v2.1.0/k8shh-2.1.0-x86_64-apple-darwin.tar.gz"
+      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+    end
+  end
+
+  on_linux do
+    on_intel do
+      url "https://github.com/qw3r/k8shh/releases/download/v2.1.0/k8shh-2.1.0-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+    end
+  end
 
   def install
-    # The release ships a single self-contained bundle; only Node is required.
-    libexec.install "k8shh.mjs"
-    (bin/"k8shh").write <<~SH
-      #!/bin/bash
-      exec "#{Formula["node"].opt_bin}/node" "#{libexec}/k8shh.mjs" "$@"
-    SH
+    bin.install "k8shh"
   end
 
   test do
