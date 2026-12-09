@@ -1,0 +1,82 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// A single editable secret entry, modeled as one env var (key = value).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    /// Stable id for UI keys and selection (independent of the editable key).
+    pub id: String,
+    /// Current env var name (left side, editable).
+    pub key: String,
+    /// Current decoded value (right side, editable). Empty string for binary.
+    pub value: String,
+    /// The key as loaded from the cluster, or `None` if this entry was newly added.
+    pub original_key: Option<String>,
+    /// True when the stored value is not valid UTF-8 — shown read-only to avoid corruption.
+    pub binary: bool,
+}
+
+/// Lightweight reference to a Secret in the selected namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretRef {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub secret_type: String,
+}
+
+/// Basic context info pulled from the kubeconfig.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextInfo {
+    pub name: String,
+    pub cluster: String,
+    pub user: String,
+}
+
+/// Result of mapping a cluster Secret into editable entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedSecret {
+    pub name: String,
+    pub namespace: String,
+    pub secret_type: String,
+    pub resource_version: Option<String>,
+    pub entries: Vec<Entry>,
+}
+
+/// A single change between the pristine snapshot and the working copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryChange {
+    Added {
+        key: String,
+        new_value: String,
+        binary: bool,
+    },
+    Removed {
+        key: String,
+    },
+    Changed {
+        key: String,
+        old_value: String,
+        new_value: String,
+    },
+    Renamed {
+        old_key: String,
+        key: String,
+        value_changed: bool,
+        old_value: String,
+        new_value: String,
+    },
+}
+
+/// Body for a JSON merge patch against a Secret.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePatchBody {
+    /// Upserts: server base64-encodes these (added / renamed / changed keys).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub string_data: Option<BTreeMap<String, String>>,
+    /// Deletions: `None` serializes as `null` to remove the key (removed / old-name-of-renamed keys).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<BTreeMap<String, Option<String>>>,
+}
