@@ -1,0 +1,6 @@
+schema: spec-driven
+
+context: |
+  k8shh is an interactive terminal Kubernetes Secret editor targeting macOS and Linux.
+  Safety rule: nothing is written to the cluster until the user confirms the diff on Save.
+  Specs define observable behavior only so the application can be rebuilt independently from these contracts.
