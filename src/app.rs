@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind, poll, read,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseEvent,
+    MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags, poll, read,
 };
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    supports_keyboard_enhancement,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -990,6 +992,7 @@ impl App {
         let _ = disable_raw_mode();
         let _ = execute!(
             io::stdout(),
+            PopKeyboardEnhancementFlags,
             DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen
@@ -1006,6 +1009,12 @@ impl App {
             EnableBracketedPaste,
             EnableMouseCapture
         );
+        if matches!(supports_keyboard_enhancement(), Ok(true)) {
+            let _ = execute!(
+                io::stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            );
+        }
         let _ = enable_raw_mode();
         let _ = terminal.clear();
         paused.store(false, Ordering::SeqCst);
@@ -1332,12 +1341,12 @@ impl App {
         live_term: Option<(&mut Terminal<CrosstermBackend<Stdout>>, &Arc<AtomicBool>)>,
         term_size: (u16, u16),
     ) {
-        if key.kind != KeyEventKind::Press {
+        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return;
         }
 
         // Ctrl+Q / Ctrl+C quits cleanly from any mode (confirming if dirty, immediate if already prompting/loading).
-        if matches!(key.code, KeyCode::Char('q' | 'c'))
+        if matches!(key.code, KeyCode::Char('q' | 'Q' | 'c' | 'C'))
             && key.modifiers.contains(KeyModifiers::CONTROL)
         {
             if self.state.loading
@@ -1666,11 +1675,11 @@ impl App {
     fn handle_browse_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                KeyCode::Char('u') => {
+                KeyCode::Char('u' | 'U') => {
                     self.dispatch(Action::Undo);
                     return;
                 }
-                KeyCode::Char('r') => {
+                KeyCode::Char('r' | 'R') => {
                     self.dispatch(Action::Redo);
                     return;
                 }
@@ -1820,7 +1829,7 @@ impl App {
                     self.open_value_modal(id, ModalSub::View);
                 }
             }
-            KeyCode::Char('n') => {
+            KeyCode::Char('n') | KeyCode::F(2) => {
                 self.begin_edit(EditingField::Name);
             }
             KeyCode::Char('k') => {
@@ -1864,7 +1873,7 @@ impl App {
                     self.text_field = Some(TextFieldState::new(key_str));
                 }
             }
-            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('d' | 'D') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if let Some((id, _, _)) = self.selected_entry_id_and_binary() {
                     self.dispatch(Action::DeleteEntry(id));
                 }
@@ -1958,9 +1967,15 @@ impl App {
 
         let help = if matches!(self.state.mode, Mode::Browse) {
             if self.state.focus_zone == FocusZone::Toolbar {
-                "←/→ select · Enter open · Tab list · B backups · s save · ⌥h mask · ? help · ^q quit"
-            } else {
+                if cfg!(target_os = "macos") {
+                    "←/→ select · Enter open · Tab/↓ list · B backups · s save · ⌥h mask · ? help · ^q quit"
+                } else {
+                    "←/→ select · Enter open · Tab/↓ list · B backups · s save · Alt+h mask · ? help · ^q quit"
+                }
+            } else if cfg!(target_os = "macos") {
                 "↑/↓ row · Enter edit · v view · ⇧Enter key · d diff · ^d del · y copy · b/B backups · / search · a add · s save · ⌥h mask · ^q quit"
+            } else {
+                "↑/↓ row · Enter edit · v view · F2/n key · d diff · ^d del · y copy · b/B backups · / search · a add · s save · Alt+h mask · ^q quit"
             }
         } else {
             ""
@@ -2380,6 +2395,7 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
+        PopKeyboardEnhancementFlags,
         DisableMouseCapture,
         DisableBracketedPaste,
         LeaveAlternateScreen
@@ -2407,6 +2423,12 @@ pub async fn run_with_options(mock: bool) -> anyhow::Result<()> {
         EnableBracketedPaste,
         EnableMouseCapture
     )?;
+    if matches!(supports_keyboard_enhancement(), Ok(true)) {
+        let _ = execute!(
+            stdout,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        );
+    }
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -2577,5 +2599,77 @@ mod tests {
         // Shift+Enter edits the key name
         app.handle_browse_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         assert!(matches!(app.state.mode, Mode::EditName { .. }));
+    }
+
+    #[test]
+    fn linux_keybindings_repeat_f2_alt_and_uppercase_ctrl() {
+        let mut app = App::new();
+        app.dispatch(Action::SetLoading {
+            loading: false,
+            message: None,
+        });
+        app.dispatch(Action::LoadedSecret {
+            loaded: LoadedSecret {
+                name: "app".to_string(),
+                namespace: "default".to_string(),
+                secret_type: "Opaque".to_string(),
+                resource_version: Some("1".to_string()),
+                entries: vec![
+                    Entry {
+                        id: "e1".to_string(),
+                        key: "A".to_string(),
+                        value: "1".to_string(),
+                        original_key: Some("A".to_string()),
+                        binary: false,
+                    },
+                    Entry {
+                        id: "e2".to_string(),
+                        key: "B".to_string(),
+                        value: "2".to_string(),
+                        original_key: Some("B".to_string()),
+                        binary: false,
+                    },
+                ],
+            },
+            focus_list: true,
+        });
+
+        // KeyEventKind::Repeat (emitted by Kitty/WezTerm/Foot/Ghostty on Linux) is accepted
+        let mut repeat_down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        repeat_down.kind = KeyEventKind::Repeat;
+        app.send_key(repeat_down, (100, 30));
+        assert_eq!(app.state.selected_index, 1);
+
+        // KeyEventKind::Release is still ignored
+        let mut release_up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+        release_up.kind = KeyEventKind::Release;
+        app.send_key(release_up, (100, 30));
+        assert_eq!(app.state.selected_index, 1);
+
+        // Alt+h rotates mask mode on Linux
+        assert_eq!(app.state.mask_mode, MaskMode::Smart);
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT),
+            (100, 30),
+        );
+        assert_eq!(app.state.mask_mode, MaskMode::Reveal);
+
+        // F2 enters inline key-name edit mode (fallback for Shift+Enter on VTE/xterm/tmux)
+        app.send_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE), (100, 30));
+        assert!(matches!(app.state.mode, Mode::EditName { .. }));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert!(matches!(app.state.mode, Mode::Browse));
+
+        // Uppercase Ctrl+D / Ctrl+U (CapsLock) work for delete and undo
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('D'), KeyModifiers::CONTROL),
+            (100, 30),
+        );
+        assert_eq!(app.state.entries.len(), 1);
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('U'), KeyModifiers::CONTROL),
+            (100, 30),
+        );
+        assert_eq!(app.state.entries.len(), 2);
     }
 }

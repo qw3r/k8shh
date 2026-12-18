@@ -84,17 +84,17 @@ pub fn handle_multiline_key(
 
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return match key.code {
-            KeyCode::Char('a') => {
+            KeyCode::Char('a' | 'A') => {
                 let loc = locate(value, *cursor);
                 *cursor = loc.starts[loc.line];
                 MultilineAction::None
             }
-            KeyCode::Char('e') => {
+            KeyCode::Char('e' | 'E') => {
                 let loc = locate(value, *cursor);
                 *cursor = loc.starts[loc.line] + loc.lines[loc.line].chars().count();
                 MultilineAction::None
             }
-            KeyCode::Char('k') => {
+            KeyCode::Char('k' | 'K') => {
                 let loc = locate(value, *cursor);
                 let line_end = loc.starts[loc.line] + loc.lines[loc.line].chars().count();
                 if *cursor < line_end {
@@ -106,7 +106,7 @@ pub fn handle_multiline_key(
                     MultilineAction::None
                 }
             }
-            KeyCode::Char('w') => {
+            KeyCode::Char('w' | 'W') => {
                 let chars: Vec<char> = value.chars().collect();
                 let mut i = *cursor;
                 while i > 0

@@ -18,7 +18,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("PgUp / PgDn / Home / End", "Jump by page or to start/end"),
             ("/", "Search / filter entries by key or value"),
             ("[ / ]  (< / >)", "Resize NAME / VALUE column split"),
-            ("⌥h / H", "Cycle masking: smart → reveal → hide all"),
+            ("Alt+h / ⌥h / H", "Cycle masking: smart → reveal → hide all"),
             ("T / t", "Open theme selector"),
             ("?", "Toggle this help cheatsheet"),
             ("Ctrl+Q / Ctrl+C", "Quit (prompts if unsaved changes)"),
@@ -29,7 +29,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Enter", "Edit value (opens formatted modal for JSON)"),
             ("v", "View value in modal (read-only / formatted)"),
-            ("⇧Enter / n", "Edit selected key name inline"),
+            ("Shift+Enter / F2 / n", "Edit selected key name inline"),
             ("a", "Add a new secret entry"),
             ("d", "View diff of selected key (if changed)"),
             ("Ctrl+D", "Delete selected entry"),
@@ -57,7 +57,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Value Modal & Text Input",
         &[
             ("e", "Enter edit mode (from view mode)"),
-            ("⌥f", "Toggle formatted / compact JSON view"),
+            ("Alt+f / ⌥f", "Toggle formatted / compact JSON view"),
             ("Enter / s", "Commit value (compacts JSON on save)"),
             ("Ctrl+A / Ctrl+E", "Move cursor to start / end of line"),
             ("Ctrl+U / Ctrl+R", "Undo / redo text edits"),
