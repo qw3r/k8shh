@@ -164,6 +164,7 @@ pub fn compute_changes(original: &[Entry], working: &[Entry]) -> Vec<EntryChange
 /// Build a JSON merge patch that touches only changed keys:
 /// - upserts (added / renamed-target / value-changed) go in `stringData`
 /// - deletions (removed / renamed-source) go in `data` as `null`
+///
 /// Binary entries are never re-sent, so they are preserved untouched.
 pub fn build_merge_patch(original: &[Entry], working: &[Entry]) -> MergePatchBody {
     let mut string_data: BTreeMap<String, String> = BTreeMap::new();
@@ -276,10 +277,7 @@ mod tests {
             .iter()
             .map(|e| (e.key.as_str(), e.value.as_str(), e.original_key.as_deref()))
             .collect();
-        assert_eq!(
-            summary,
-            vec![("A", "1", Some("A")), ("B", "2", Some("B"))]
-        );
+        assert_eq!(summary, vec![("A", "1", Some("A")), ("B", "2", Some("B"))]);
     }
 
     #[test]

@@ -59,6 +59,20 @@ fn char_to_byte(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
+/// Insert pasted text into a multiline buffer (normalizing `\r\n` to `\n`).
+pub fn insert_multiline_str(value: &mut String, cursor: &mut usize, text: &str) -> MultilineAction {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.is_empty() {
+        return MultilineAction::None;
+    }
+    let total_chars = value.chars().count();
+    *cursor = (*cursor).min(total_chars);
+    let b = char_to_byte(value, *cursor);
+    value.insert_str(b, &normalized);
+    *cursor += normalized.chars().count();
+    MultilineAction::Changed
+}
+
 /// Handle a key event for a controlled multiline string + char cursor.
 pub fn handle_multiline_key(
     value: &mut String,
@@ -67,6 +81,57 @@ pub fn handle_multiline_key(
 ) -> MultilineAction {
     let total_chars = value.chars().count();
     *cursor = (*cursor).min(total_chars);
+
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return match key.code {
+            KeyCode::Char('a') => {
+                let loc = locate(value, *cursor);
+                *cursor = loc.starts[loc.line];
+                MultilineAction::None
+            }
+            KeyCode::Char('e') => {
+                let loc = locate(value, *cursor);
+                *cursor = loc.starts[loc.line] + loc.lines[loc.line].chars().count();
+                MultilineAction::None
+            }
+            KeyCode::Char('k') => {
+                let loc = locate(value, *cursor);
+                let line_end = loc.starts[loc.line] + loc.lines[loc.line].chars().count();
+                if *cursor < line_end {
+                    let start = char_to_byte(value, *cursor);
+                    let end = char_to_byte(value, line_end);
+                    value.replace_range(start..end, "");
+                    MultilineAction::Changed
+                } else {
+                    MultilineAction::None
+                }
+            }
+            KeyCode::Char('w') => {
+                let chars: Vec<char> = value.chars().collect();
+                let mut i = *cursor;
+                while i > 0
+                    && chars[i - 1] != '\n'
+                    && !chars[i - 1].is_alphanumeric()
+                    && chars[i - 1] != '_'
+                {
+                    i -= 1;
+                }
+                while i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_') {
+                    i -= 1;
+                }
+                if i < *cursor {
+                    let start = char_to_byte(value, i);
+                    let end = char_to_byte(value, *cursor);
+                    value.replace_range(start..end, "");
+                    *cursor = i;
+                    MultilineAction::Changed
+                } else {
+                    MultilineAction::None
+                }
+            }
+            _ => MultilineAction::None,
+        };
+    }
 
     match key.code {
         KeyCode::Esc => MultilineAction::Exit,
@@ -229,4 +294,22 @@ pub fn render_multiline_editor(
     }
 
     frame.render_widget(Paragraph::new(rendered_lines), area);
+
+    if is_active && loc.line >= start && loc.line < start + height {
+        let w = width.max(1);
+        let h_offset = if loc.col > w.saturating_sub(1) {
+            loc.col - (w - 1)
+        } else {
+            0
+        };
+        let local_col = loc.col.saturating_sub(h_offset);
+        let prefix: String = loc.lines[loc.line]
+            .chars()
+            .skip(h_offset)
+            .take(local_col)
+            .collect();
+        let cx = area.x + crate::util::text::display_width(&prefix).min(w.saturating_sub(1)) as u16;
+        let cy = area.y + (loc.line - start) as u16;
+        frame.set_cursor_position((cx, cy));
+    }
 }

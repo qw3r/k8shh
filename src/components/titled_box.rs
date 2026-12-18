@@ -4,6 +4,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
+use crate::util::text::{display_width, truncate_display};
+
 /// Segments of a btop-style top border (`╭─ title · extra ───╮`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopBorderParts {
@@ -18,8 +20,8 @@ pub struct TopBorderParts {
 }
 
 /// Pure top-border math. The four returned segments concatenate to exactly
-/// `width` chars. Title (then extra) is truncated so at least one fill dash and
-/// both corners always fit.
+/// `width` terminal cells. Title (then extra) is truncated so at least one fill
+/// dash and both corners always fit.
 pub fn top_border_parts(title: &str, width: usize, extra: Option<&str>) -> TopBorderParts {
     const LEAD: &str = "╭─ ";
     const LEAD_LEN: usize = 3; // '╭', '─', ' '
@@ -31,9 +33,10 @@ pub fn top_border_parts(title: &str, width: usize, extra: Option<&str>) -> TopBo
         _ => String::new(),
     };
 
-    let t_len = t.chars().count();
-    let ex_len = ex.chars().count();
-    let mut fill = width as isize - LEAD_LEN as isize - TRAIL_LEN as isize - t_len as isize - ex_len as isize;
+    let t_len = display_width(&t);
+    let ex_len = display_width(&ex);
+    let mut fill =
+        width as isize - LEAD_LEN as isize - TRAIL_LEN as isize - t_len as isize - ex_len as isize;
 
     if fill < 1 && !ex.is_empty() {
         ex.clear();
@@ -45,13 +48,15 @@ pub fn top_border_parts(title: &str, width: usize, extra: Option<&str>) -> TopBo
         if avail <= 1 {
             t.clear();
         } else {
-            let take = (avail - 1) as usize;
-            let truncated: String = t.chars().take(take).collect();
-            t = format!("{truncated}…");
+            t = truncate_display(&t, avail as usize);
         }
-        let t_len = t.chars().count();
-        let ex_len = ex.chars().count();
-        fill = width as isize - LEAD_LEN as isize - TRAIL_LEN as isize - t_len as isize - ex_len as isize;
+        let t_len = display_width(&t);
+        let ex_len = display_width(&ex);
+        fill = width as isize
+            - LEAD_LEN as isize
+            - TRAIL_LEN as isize
+            - t_len as isize
+            - ex_len as isize;
     }
 
     let fill_count = fill.max(1) as usize;
@@ -87,7 +92,9 @@ pub fn render_titled_box(
 
     let parts = top_border_parts(title, area.width as usize, extra);
     let mut top_style = Style::default().fg(border_color);
-    let mut title_style = Style::default().fg(title_color).add_modifier(Modifier::BOLD);
+    let mut title_style = Style::default()
+        .fg(title_color)
+        .add_modifier(Modifier::BOLD);
     let mut extra_style = Style::default().add_modifier(Modifier::DIM);
     if let Some(bg) = bg_color {
         top_style = top_style.bg(bg);

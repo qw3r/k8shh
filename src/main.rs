@@ -1,3 +1,5 @@
+use std::io::IsTerminal;
+
 use clap::{ArgAction, Parser};
 
 #[derive(Parser, Debug)]
@@ -12,10 +14,18 @@ struct Cli {
     /// Print version
     #[arg(short = 'v', long = "version", action = ArgAction::Version)]
     version: (),
+
+    /// Run with an in-memory mock cluster (offline development & testing)
+    #[arg(long)]
+    mock: bool,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let _cli = Cli::parse();
-    k8shh::app::run().await
+    let cli = Cli::parse();
+    if !std::io::stdout().is_terminal() {
+        eprintln!("k8shh requires an interactive terminal (TTY).");
+        std::process::exit(1);
+    }
+    k8shh::app::run_with_options(cli.mock).await
 }

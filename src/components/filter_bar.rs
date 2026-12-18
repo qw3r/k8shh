@@ -8,17 +8,26 @@ use crate::theme::Theme;
 
 use super::text_field::TextFieldState;
 
+/// Properties for rendering the filter bar.
+pub struct FilterBarProps<'a> {
+    pub query: &'a str,
+    pub field: &'a TextFieldState,
+    pub active: bool,
+    pub match_count: usize,
+    pub total: usize,
+    pub theme: &'a Theme,
+}
+
 /// Prominent search bar shown at the top of the list panel.
-pub fn render_filter_bar(
-    frame: &mut Frame,
-    area: Rect,
-    query: &str,
-    field: &TextFieldState,
-    active: bool,
-    match_count: usize,
-    total: usize,
-    theme: &Theme,
-) {
+pub fn render_filter_bar(frame: &mut Frame, area: Rect, props: FilterBarProps<'_>) {
+    let FilterBarProps {
+        query,
+        field,
+        active,
+        match_count,
+        total,
+        theme,
+    } = props;
     if area.width < 4 || area.height == 0 {
         return;
     }
@@ -39,11 +48,11 @@ pub fn render_filter_bar(
     )];
 
     if active {
-        let max_w = inner
-            .width
-            .saturating_sub(2 + count_str.len() as u16) as usize;
+        let max_w = inner.width.saturating_sub(2 + count_str.len() as u16) as usize;
         let line = field.render_line(true, max_w.max(1));
         spans.extend(line.spans);
+        let cx = inner.x + 2 + field.cursor_x_offset(max_w.max(1));
+        frame.set_cursor_position((cx, inner.y));
     } else if !query.is_empty() {
         spans.push(Span::styled(
             query.to_string(),
