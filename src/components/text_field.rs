@@ -102,15 +102,15 @@ impl TextFieldState {
 
         if ctrl {
             return match key.code {
-                KeyCode::Char('a') => {
+                KeyCode::Char('a' | 'A') => {
                     self.cursor = 0;
                     TextFieldAction::None
                 }
-                KeyCode::Char('e') => {
+                KeyCode::Char('e' | 'E') => {
                     self.cursor = len;
                     TextFieldAction::None
                 }
-                KeyCode::Char('u') => {
+                KeyCode::Char('u' | 'U') => {
                     if let Some((v, c)) = self.undo_stack.undo((self.value.clone(), self.cursor)) {
                         self.value = v;
                         self.cursor = c;
@@ -119,7 +119,7 @@ impl TextFieldState {
                         TextFieldAction::None
                     }
                 }
-                KeyCode::Char('r') => {
+                KeyCode::Char('r' | 'R') => {
                     if let Some((v, c)) = self.undo_stack.redo((self.value.clone(), self.cursor)) {
                         self.value = v;
                         self.cursor = c;
@@ -128,7 +128,7 @@ impl TextFieldState {
                         TextFieldAction::None
                     }
                 }
-                KeyCode::Char('k') => {
+                KeyCode::Char('k' | 'K') => {
                     if self.cursor < len {
                         self.snapshot();
                         let start = self.char_to_byte(self.cursor);
@@ -138,7 +138,7 @@ impl TextFieldState {
                         TextFieldAction::None
                     }
                 }
-                KeyCode::Char('w') => {
+                KeyCode::Char('w' | 'W') => {
                     let target = self.prev_word_boundary();
                     if target < self.cursor {
                         self.snapshot();
@@ -157,11 +157,11 @@ impl TextFieldState {
 
         if alt {
             return match key.code {
-                KeyCode::Left | KeyCode::Char('b') => {
+                KeyCode::Left | KeyCode::Char('b' | 'B') => {
                     self.cursor = self.prev_word_boundary();
                     TextFieldAction::None
                 }
-                KeyCode::Right | KeyCode::Char('f') => {
+                KeyCode::Right | KeyCode::Char('f' | 'F') => {
                     self.cursor = self.next_word_boundary();
                     TextFieldAction::None
                 }

@@ -57,6 +57,33 @@ jobs:
             (cd dist && shasum -a 256 "${stage}.tar.gz" > "${stage}.tar.gz.sha256")
           fi
 
+      - name: Package Debian/Ubuntu .deb and checksum
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          deb_dir="dist/deb-root"
+          deb_file="k8shh_${version}_amd64.deb"
+          mkdir -p "${deb_dir}/DEBIAN"
+          install -Dm755 "target/${{ matrix.target }}/release/k8shh" "${deb_dir}/usr/bin/k8shh"
+          if [ -f README.md ]; then install -Dm644 README.md "${deb_dir}/usr/share/doc/k8shh/README.md"; fi
+          if [ -f LICENSE ]; then install -Dm644 LICENSE "${deb_dir}/usr/share/doc/k8shh/copyright"; fi
+          cat > "${deb_dir}/DEBIAN/control" <<EOF
+          Package: k8shh
+          Version: ${version}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: qw3r <qw3r@users.noreply.github.com>
+          Homepage: https://github.com/${GITHUB_REPOSITORY}
+          Description: Interactive Kubernetes secret editor (Ratatui TUI)
+           Interactive terminal UI for viewing, diffing, backing up, and editing
+           Kubernetes Secret data keys with smart secret masking and JSON editing.
+          EOF
+          dpkg-deb --root-owner-group --build "${deb_dir}" "dist/${deb_file}"
+          rm -rf "${deb_dir}"
+          (cd dist && sha256sum "${deb_file}" > "${deb_file}.sha256")
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -64,9 +91,104 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
+            dist/*.deb
+            dist/*.deb.sha256
+
+  package-arch:
+    needs: build
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Download Linux build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: k8shh-x86_64-unknown-linux-gnu
+          path: dist
+
+      - name: Build Arch Linux package (.pkg.tar.zst)
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tarball="k8shh-${version}-x86_64-unknown-linux-gnu.tar.gz"
+          sha_linux_x64=$(awk '{print $1}' "dist/${tarball}.sha256")
+
+          useradd -m builder
+          work="/tmp/archbuild"
+          mkdir -p "${work}"
+          cp "dist/${tarball}" "${work}/"
+
+          cat > "${work}/PKGBUILD" <<EOF
+          pkgname=k8shh
+          pkgver=${version}
+          pkgrel=1
+          pkgdesc="Interactive Kubernetes secret editor (Ratatui TUI)"
+          arch=('x86_64')
+          url="https://github.com/${GITHUB_REPOSITORY}"
+          license=('MIT')
+          depends=('glibc')
+          options=('!debug' '!strip')
+          source=("${tarball}")
+          sha256sums=('${sha_linux_x64}')
+
+          package() {
+            cd "\${srcdir}/k8shh-\${pkgver}-x86_64-unknown-linux-gnu"
+            install -Dm755 k8shh "\${pkgdir}/usr/bin/k8shh"
+            if [ -f README.md ]; then
+              install -Dm644 README.md "\${pkgdir}/usr/share/doc/\${pkgname}/README.md"
+            fi
+            if [ -f LICENSE ]; then
+              install -Dm644 LICENSE "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
+            fi
+          }
+          EOF
+
+          chown -R builder:builder "${work}"
+          su - builder -c "cd '${work}' && makepkg -f --noconfirm"
+
+          pkg_file=$(ls "${work}"/k8shh-"${version}"-1-x86_64.pkg.tar.zst)
+          pkg_base=$(basename "${pkg_file}")
+          cp "${pkg_file}" "dist/${pkg_base}"
+          (cd dist && sha256sum "${pkg_base}" > "${pkg_base}.sha256")
+
+          # Generate release-ready PKGBUILD pointing to the GitHub Release URL
+          cat > dist/PKGBUILD <<EOF
+          pkgname=k8shh
+          pkgver=${version}
+          pkgrel=1
+          pkgdesc="Interactive Kubernetes secret editor (Ratatui TUI)"
+          arch=('x86_64')
+          url="https://github.com/${GITHUB_REPOSITORY}"
+          license=('MIT')
+          depends=('glibc')
+          options=('!debug' '!strip')
+          source=("https://github.com/${GITHUB_REPOSITORY}/releases/download/v\${pkgver}/k8shh-\${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
+          sha256sums=('${sha_linux_x64}')
+
+          package() {
+            cd "\${srcdir}/k8shh-\${pkgver}-x86_64-unknown-linux-gnu"
+            install -Dm755 k8shh "\${pkgdir}/usr/bin/k8shh"
+            if [ -f README.md ]; then
+              install -Dm644 README.md "\${pkgdir}/usr/share/doc/\${pkgname}/README.md"
+            fi
+            if [ -f LICENSE ]; then
+              install -Dm644 LICENSE "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
+            fi
+          }
+          EOF
+
+      - name: Upload Arch package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: k8shh-arch
+          path: |
+            dist/*.pkg.tar.zst
+            dist/*.pkg.tar.zst.sha256
+            dist/PKGBUILD
 
   release:
-    needs: build
+    needs: [build, package-arch]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -87,11 +209,16 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             dist/k8shh-*.tar.gz \
             dist/k8shh-*.tar.gz.sha256 \
+            dist/k8shh_*.deb \
+            dist/k8shh_*.deb.sha256 \
+            dist/k8shh-*.pkg.tar.zst \
+            dist/k8shh-*.pkg.tar.zst.sha256 \
+            dist/PKGBUILD \
             --draft \
             --generate-notes \
             --title "$GITHUB_REF_NAME"
 
-      - name: Update Homebrew formula on the default branch
+      - name: Update Homebrew formula and Arch PKGBUILD on the default branch
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -142,10 +269,13 @@ jobs:
           end
           EOF
 
-          git add Formula/k8shh.rb
+          mkdir -p packaging/arch
+          cp dist/PKGBUILD packaging/arch/PKGBUILD
+
+          git add Formula/k8shh.rb packaging/arch/PKGBUILD
           if git diff --cached --quiet; then
-            echo "Formula already up to date."
+            echo "Packaging files already up to date."
           else
-            git commit -m "brew: update formula to ${GITHUB_REF_NAME}"
+            git commit -m "packaging: update Homebrew formula and Arch PKGBUILD to ${GITHUB_REF_NAME}"
             git push origin "$default_branch"
           fi
