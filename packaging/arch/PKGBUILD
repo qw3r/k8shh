@@ -1,0 +1,22 @@
+pkgname=k8shh
+pkgver=3.1.0
+pkgrel=1
+pkgdesc="Interactive Kubernetes secret editor (Ratatui TUI)"
+arch=('x86_64')
+url="https://github.com/qw3r/k8shh"
+license=('MIT')
+depends=('glibc')
+options=('!debug' '!strip')
+source=("https://github.com/qw3r/k8shh/releases/download/v${pkgver}/k8shh-${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "${srcdir}/k8shh-${pkgver}-x86_64-unknown-linux-gnu"
+  install -Dm755 k8shh "${pkgdir}/usr/bin/k8shh"
+  if [ -f README.md ]; then
+    install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  fi
+  if [ -f LICENSE ]; then
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

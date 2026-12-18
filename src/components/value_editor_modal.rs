@@ -142,7 +142,7 @@ impl ValueModalState {
         if sub == ModalSub::Edit {
             if key.modifiers.contains(KeyModifiers::CONTROL) {
                 match key.code {
-                    KeyCode::Char('u') => {
+                    KeyCode::Char('u' | 'U') => {
                         if let Some((d, c)) =
                             self.undo_stack.undo((self.draft.clone(), self.cursor))
                         {
@@ -154,7 +154,7 @@ impl ValueModalState {
                         }
                         return ValueModalAction::None;
                     }
-                    KeyCode::Char('r') => {
+                    KeyCode::Char('r' | 'R') => {
                         if let Some((d, c)) =
                             self.undo_stack.redo((self.draft.clone(), self.cursor))
                         {
@@ -376,6 +376,11 @@ pub fn render_value_editor_modal(
     } else {
         "Esc save & back"
     };
+    let fmt_key = if cfg!(target_os = "macos") {
+        "⌥f"
+    } else {
+        "Alt+f"
+    };
     let help_text = if sub == ModalSub::View {
         format!(
             "{}{}↑/↓ scroll · Enter/s save · Esc cancel",
@@ -384,10 +389,14 @@ pub fn render_value_editor_modal(
             } else {
                 "e edit · y copy · "
             },
-            if json { "⌥f format · " } else { "" }
+            if json {
+                format!("{fmt_key} format · ")
+            } else {
+                String::new()
+            }
         )
     } else if json || state.opened_as_json {
-        format!("type · arrows move · ⌥f format · Enter newline · {esc_hint}")
+        format!("type · arrows move · {fmt_key} format · Enter newline · {esc_hint}")
     } else {
         format!("type · arrows move · Enter newline · {esc_hint}")
     };

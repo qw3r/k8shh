@@ -107,11 +107,11 @@ impl SelectListState {
                 self.index = 0;
                 SelectAction::None
             }
-            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('p' | 'P') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.index = safe_index.saturating_sub(1);
                 SelectAction::None
             }
-            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('n' | 'N') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.index = (safe_index + 1).min(max_index);
                 SelectAction::None
             }
