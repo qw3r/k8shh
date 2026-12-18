@@ -80,3 +80,23 @@ pub struct MergePatchBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<BTreeMap<String, Option<String>>>,
 }
+
+/// A single historical snapshot from `<secret>-backup`'s `BACKUP` JSON array.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSnapshot {
+    /// Human-readable timestamp (formatted from ISO-8601 or epoch, or raw string).
+    pub backup_time: String,
+    /// Sort key (epoch millis if parseable, otherwise 0) for newest-first ordering.
+    pub sort_ts: i64,
+    /// Decoded entries (sorted by key) decoded from base64 `data` map.
+    pub entries: Vec<Entry>,
+}
+
+/// Scope when opening the backup modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupScope {
+    /// `b`: snapshots involving/changing a specific key.
+    Key(String),
+    /// `B`: all snapshots of the loaded secret overall.
+    Overall,
+}

@@ -1,5 +1,7 @@
-use crate::k8s::secrets::{blank_entry, clone_entries};
-use crate::k8s::types::{ContextInfo, Entry, LoadedSecret, SecretRef};
+use crate::k8s::secrets::{blank_entry, clone_entries, new_entry_id};
+use crate::k8s::types::{BackupScope, ContextInfo, Entry, LoadedSecret, SecretRef};
+use crate::util::mask::MaskMode;
+use crate::util::undo::UndoStack;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusZone {
@@ -36,10 +38,11 @@ pub enum ToolbarControl {
     Reset,
     Save,
     Restart,
+    Backups,
 }
 
 /// Toolbar controls, left to right.
-pub const TOOLBAR_CONTROLS: [ToolbarControl; 7] = [
+pub const TOOLBAR_CONTROLS: [ToolbarControl; 8] = [
     ToolbarControl::Context,
     ToolbarControl::Namespace,
     ToolbarControl::Secret,
@@ -47,6 +50,7 @@ pub const TOOLBAR_CONTROLS: [ToolbarControl; 7] = [
     ToolbarControl::Reset,
     ToolbarControl::Save,
     ToolbarControl::Restart,
+    ToolbarControl::Backups,
 ];
 
 /// A deferred action to run after the user confirms discarding unsaved edits.
@@ -64,10 +68,20 @@ pub enum PendingAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RetryAction {
     LoadNamespaces,
-    LoadSecrets { namespace: String },
-    LoadSecret { namespace: String, name: String },
+    LoadSecrets {
+        namespace: String,
+    },
+    LoadSecret {
+        namespace: String,
+        name: String,
+    },
     Save,
     Restart,
+    LoadBackups {
+        namespace: String,
+        secret: String,
+        scope: BackupScope,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +118,9 @@ pub enum Mode {
     AuthError { message: String, retry: RetryAction },
     RestartProgress { items: Vec<RestartItem> },
     ThemeSelect,
+    BackupModal,
+    KeyDiff { entry_id: String },
+    Help,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +140,8 @@ pub struct AppState {
     pub original: Vec<Entry>,
     /// Working copy.
     pub entries: Vec<Entry>,
+    /// Undo/redo history for list-level changes to `entries`.
+    pub undo_stack: UndoStack<Vec<Entry>>,
 
     // ui
     pub focus_zone: FocusZone,
@@ -136,6 +155,7 @@ pub struct AppState {
     pub status: Option<Status>,
     pub restart_on_save: bool,
     pub name_column_offset: isize,
+    pub mask_mode: MaskMode,
 }
 
 impl Default for AppState {
@@ -151,6 +171,7 @@ impl Default for AppState {
             resource_version: None,
             original: Vec::new(),
             entries: Vec::new(),
+            undo_stack: UndoStack::default(),
             focus_zone: FocusZone::Toolbar,
             toolbar_index: 0,
             selected_index: 0,
@@ -162,6 +183,7 @@ impl Default for AppState {
             status: None,
             restart_on_save: true,
             name_column_offset: 0,
+            mask_mode: MaskMode::Smart,
         }
     }
 }
@@ -203,6 +225,9 @@ pub enum Action {
     SetViewportRows(usize),
     OpenSelect(SelectKind),
     OpenThemeSelect,
+    OpenBackupModal,
+    OpenKeyDiff(String),
+    OpenHelp,
     CloseMode,
     BeginEditName(String),
     BeginEditValue(String),
@@ -238,6 +263,16 @@ pub enum Action {
         status: RestartStatus,
     },
     AdjustNameColumn(isize),
+    CycleMaskMode,
+    Undo,
+    Redo,
+    RestoreBackupSnapshot {
+        entries: Vec<Entry>,
+    },
+    RestoreBackupKey {
+        key: String,
+        value: Option<(String, bool)>,
+    },
 }
 
 fn clamp_index(idx: isize, max_len: usize) -> usize {
@@ -283,6 +318,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
             state.resource_version = loaded.resource_version;
             state.original = loaded.entries;
             state.entries = entries;
+            state.undo_stack.clear();
             state.selected_index = 0;
             state.filter.clear();
             if focus_list {
@@ -296,6 +332,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
             state.resource_version = None;
             state.original.clear();
             state.entries.clear();
+            state.undo_stack.clear();
             state.selected_index = 0;
             state.filter.clear();
             state.mode = Mode::Browse;
@@ -341,6 +378,15 @@ pub fn reduce(state: &mut AppState, action: Action) {
         Action::OpenThemeSelect => {
             state.mode = Mode::ThemeSelect;
         }
+        Action::OpenBackupModal => {
+            state.mode = Mode::BackupModal;
+        }
+        Action::OpenKeyDiff(entry_id) => {
+            state.mode = Mode::KeyDiff { entry_id };
+        }
+        Action::OpenHelp => {
+            state.mode = Mode::Help;
+        }
         Action::CloseMode => {
             state.mode = Mode::Browse;
         }
@@ -351,14 +397,24 @@ pub fn reduce(state: &mut AppState, action: Action) {
             state.mode = Mode::EditValue { entry_id };
         }
         Action::CommitName { entry_id, key } => {
-            if let Some(entry) = state.entries.iter_mut().find(|e| e.id == entry_id) {
-                entry.key = key;
+            if let Some(pos) = state.entries.iter().position(|e| e.id == entry_id)
+                && state.entries[pos].key != key
+            {
+                let is_fresh_blank =
+                    state.entries[pos].original_key.is_none() && state.entries[pos].key.is_empty();
+                if !is_fresh_blank {
+                    state.undo_stack.push(state.entries.clone());
+                }
+                state.entries[pos].key = key;
             }
             state.mode = Mode::Browse;
         }
         Action::CommitValue { entry_id, value } => {
-            if let Some(entry) = state.entries.iter_mut().find(|e| e.id == entry_id) {
-                entry.value = value;
+            if let Some(pos) = state.entries.iter().position(|e| e.id == entry_id)
+                && state.entries[pos].value != value
+            {
+                state.undo_stack.push(state.entries.clone());
+                state.entries[pos].value = value;
             }
             state.mode = Mode::Browse;
         }
@@ -371,6 +427,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
             }
         }
         Action::AddEntry => {
+            state.undo_stack.push(state.entries.clone());
             let entry = blank_entry();
             let entry_id = entry.id.clone();
             state.entries.push(entry);
@@ -380,6 +437,11 @@ pub fn reduce(state: &mut AppState, action: Action) {
         }
         Action::DeleteEntry(entry_id) => {
             if let Some(pos) = state.entries.iter().position(|e| e.id == entry_id) {
+                let is_fresh_blank =
+                    state.entries[pos].original_key.is_none() && state.entries[pos].key.is_empty();
+                if !is_fresh_blank {
+                    state.undo_stack.push(state.entries.clone());
+                }
                 state.entries.remove(pos);
                 state.selected_index = if state.entries.is_empty() {
                     0
@@ -408,6 +470,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 .collect();
             state.original = clone_entries(&promoted);
             state.entries = promoted;
+            state.undo_stack.clear();
             if let Some(rv) = resource_version {
                 state.resource_version = Some(rv);
             }
@@ -418,6 +481,9 @@ pub fn reduce(state: &mut AppState, action: Action) {
             });
         }
         Action::ResetEdits => {
+            if state.entries != state.original {
+                state.undo_stack.push(state.entries.clone());
+            }
             state.entries = clone_entries(&state.original);
             state.selected_index = if state.original.is_empty() {
                 0
@@ -457,6 +523,90 @@ pub fn reduce(state: &mut AppState, action: Action) {
         Action::AdjustNameColumn(delta) => {
             state.name_column_offset += delta;
         }
+        Action::CycleMaskMode => {
+            state.mask_mode = state.mask_mode.next();
+        }
+        Action::Undo => {
+            if let Some(prev) = state.undo_stack.undo(state.entries.clone()) {
+                state.entries = prev;
+                let max_idx = state.entries.len().saturating_sub(1);
+                state.selected_index = state.selected_index.min(max_idx);
+                state.status = Some(Status {
+                    kind: StatusKind::Info,
+                    text: "Undid last change.".to_string(),
+                });
+            } else {
+                state.status = Some(Status {
+                    kind: StatusKind::Info,
+                    text: "Nothing to undo.".to_string(),
+                });
+            }
+        }
+        Action::Redo => {
+            if let Some(next) = state.undo_stack.redo(state.entries.clone()) {
+                state.entries = next;
+                let max_idx = state.entries.len().saturating_sub(1);
+                state.selected_index = state.selected_index.min(max_idx);
+                state.status = Some(Status {
+                    kind: StatusKind::Info,
+                    text: "Redid change.".to_string(),
+                });
+            } else {
+                state.status = Some(Status {
+                    kind: StatusKind::Info,
+                    text: "Nothing to redo.".to_string(),
+                });
+            }
+        }
+        Action::RestoreBackupSnapshot { entries } => {
+            state.undo_stack.push(state.entries.clone());
+            state.entries = entries;
+            let max_idx = state.entries.len().saturating_sub(1);
+            state.selected_index = state.selected_index.min(max_idx);
+            state.filter.clear();
+            state.mode = Mode::Browse;
+            state.status = Some(Status {
+                kind: StatusKind::Info,
+                text: "Restored backup into working copy — press s to save.".to_string(),
+            });
+        }
+        Action::RestoreBackupKey { key, value } => match value {
+            Some((val, binary)) => {
+                state.undo_stack.push(state.entries.clone());
+                if let Some(existing) = state.entries.iter_mut().find(|e| e.key == key) {
+                    existing.value = val;
+                    existing.binary = binary;
+                } else {
+                    let original_key = state
+                        .original
+                        .iter()
+                        .any(|o| o.key == key)
+                        .then(|| key.clone());
+                    state.entries.push(Entry {
+                        id: new_entry_id(),
+                        key: key.clone(),
+                        value: val,
+                        original_key,
+                        binary,
+                    });
+                    state.entries.sort_by(|a, b| a.key.cmp(&b.key));
+                }
+                state.status = Some(Status {
+                    kind: StatusKind::Info,
+                    text: format!("Staged key \"{key}\" from backup — press s to save."),
+                });
+            }
+            None => {
+                state.undo_stack.push(state.entries.clone());
+                state.entries.retain(|e| e.key != key);
+                let max_idx = state.entries.len().saturating_sub(1);
+                state.selected_index = state.selected_index.min(max_idx);
+                state.status = Some(Status {
+                    kind: StatusKind::Info,
+                    text: format!("Staged removal of \"{key}\" from backup — press s to save."),
+                });
+            }
+        },
     }
 }
 
@@ -617,5 +767,133 @@ mod tests {
         } else {
             panic!("expected RestartProgress mode");
         }
+    }
+
+    #[test]
+    fn restore_backup_snapshot_and_key_stage_into_working_copy() {
+        let mut state = AppState::default();
+        reduce(
+            &mut state,
+            Action::LoadedSecret {
+                loaded: sample_loaded(),
+                focus_list: true,
+            },
+        );
+        reduce(&mut state, Action::OpenBackupModal);
+        assert_eq!(state.mode, Mode::BackupModal);
+
+        // Single-key update existing key A
+        reduce(
+            &mut state,
+            Action::RestoreBackupKey {
+                key: "A".to_string(),
+                value: Some(("restored_1".to_string(), false)),
+            },
+        );
+        assert_eq!(
+            state.entries.iter().find(|e| e.key == "A").unwrap().value,
+            "restored_1"
+        );
+        assert_eq!(state.original[0].value, "1");
+        assert_eq!(state.mode, Mode::BackupModal);
+
+        // Single-key add missing key C
+        reduce(
+            &mut state,
+            Action::RestoreBackupKey {
+                key: "C".to_string(),
+                value: Some(("3".to_string(), false)),
+            },
+        );
+        let c_entry = state.entries.iter().find(|e| e.key == "C").unwrap();
+        assert_eq!(c_entry.value, "3");
+        assert_eq!(c_entry.original_key, None);
+
+        // Single-key remove key B
+        reduce(
+            &mut state,
+            Action::RestoreBackupKey {
+                key: "B".to_string(),
+                value: None,
+            },
+        );
+        assert!(state.entries.iter().all(|e| e.key != "B"));
+
+        // Whole-secret restore replaces working copy and closes modal
+        reduce(
+            &mut state,
+            Action::RestoreBackupSnapshot {
+                entries: vec![Entry {
+                    id: "snap1".to_string(),
+                    key: "A".to_string(),
+                    value: "old_a".to_string(),
+                    original_key: Some("A".to_string()),
+                    binary: false,
+                }],
+            },
+        );
+        assert_eq!(state.mode, Mode::Browse);
+        assert_eq!(state.entries.len(), 1);
+        assert_eq!(state.entries[0].value, "old_a");
+        assert_eq!(state.original.len(), 2);
+
+        // Reset still restores pristine cluster snapshot
+        reduce(&mut state, Action::ResetEdits);
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(state.entries[0].value, "1");
+    }
+
+    #[test]
+    fn list_undo_and_redo_cover_delete_add_rename_and_value_edit() {
+        let mut state = AppState::default();
+        reduce(
+            &mut state,
+            Action::LoadedSecret {
+                loaded: sample_loaded(),
+                focus_list: true,
+            },
+        );
+
+        // 1. Delete e1 ("A")
+        reduce(&mut state, Action::DeleteEntry("e1".to_string()));
+        assert_eq!(state.entries.len(), 1);
+        // Undo restores "A"
+        reduce(&mut state, Action::Undo);
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(state.entries[0].key, "A");
+        // Redo deletes "A" again
+        reduce(&mut state, Action::Redo);
+        assert_eq!(state.entries.len(), 1);
+        // Undo restores "A"
+        reduce(&mut state, Action::Undo);
+        assert_eq!(state.entries.len(), 2);
+
+        // 2. Rename "A" -> "ALPHA"
+        reduce(
+            &mut state,
+            Action::CommitName {
+                entry_id: "e1".to_string(),
+                key: "ALPHA".to_string(),
+            },
+        );
+        assert_eq!(state.entries[0].key, "ALPHA");
+        reduce(&mut state, Action::Undo);
+        assert_eq!(state.entries[0].key, "A");
+
+        // 3. Add new entry and name it -> single undo removes it
+        reduce(&mut state, Action::AddEntry);
+        let new_id = state.entries.last().unwrap().id.clone();
+        reduce(
+            &mut state,
+            Action::CommitName {
+                entry_id: new_id,
+                key: "C".to_string(),
+            },
+        );
+        assert_eq!(state.entries.len(), 3);
+        reduce(&mut state, Action::Undo);
+        assert_eq!(state.entries.len(), 2);
+        reduce(&mut state, Action::Redo);
+        assert_eq!(state.entries.len(), 3);
     }
 }

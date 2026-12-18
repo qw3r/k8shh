@@ -35,7 +35,7 @@ This is a Rust terminal application built with [Ratatui](https://ratatui.rs/) an
 
 **Directory layout (`src/`):**
 - `src/main.rs` — binary entry point (`k8shh`), CLI flags, terminal setup/teardown, and async event loop.
-- `src/lib.rs` — library crate root exporting `k8s`, `state`, `theme`, and `util`.
+- `src/lib.rs` — library crate root exporting `app`, `components`, `k8s`, `state`, `theme`, and `util`.
 - `src/theme.rs` — built-in color themes (`Theme`, `SyntaxTheme`, `resolve_theme`, `apply_theme`).
 - `src/k8s/client.rs` — `K8sClient` wrapping `kube::Client` (loads default kubeconfig like `kubectl`). The UI never calls `kube` directly.
 - `src/k8s/secrets.rs` — pure functions for decoding/encoding secret data, diff computation (`compute_changes`), duplicate key detection, and building JSON merge patches (`build_merge_patch`). Only changed keys are patched.

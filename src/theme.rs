@@ -144,6 +144,30 @@ const DRACULA: Theme = Theme {
     },
 };
 
+const NO_COLOR_THEME: Theme = Theme {
+    accent: Color::Reset,
+    on: Color::Reset,
+    border: Color::Reset,
+    panel: Color::Reset,
+    muted: Color::Reset,
+    success: Color::Reset,
+    error: Color::Reset,
+    warn: Color::Reset,
+    syntax: SyntaxTheme {
+        key: Color::Reset,
+        string: Color::Reset,
+        number: Color::Reset,
+        bool: Color::Reset,
+        null: Color::Reset,
+    },
+};
+
+/// Whether the `NO_COLOR` environment variable is set to a non-empty value
+/// (per https://no-color.org/).
+pub fn no_color_enabled() -> bool {
+    std::env::var("NO_COLOR").is_ok_and(|v| !v.is_empty())
+}
+
 /// Look up a built-in theme by name.
 pub fn get_theme(name: &str) -> Option<Theme> {
     match name {
@@ -158,21 +182,27 @@ pub fn get_theme(name: &str) -> Option<Theme> {
 }
 
 /// Resolve an optional configured theme name, falling back to `"crush"`.
+/// Honors `NO_COLOR` when set.
 pub fn resolve_theme(name: Option<&str>) -> (&'static str, Theme) {
-    if let Some(n) = name
-        && let Some(idx) = THEME_NAMES.iter().position(|&t| t == n)
-    {
-        let canonical = THEME_NAMES[idx];
-        return (canonical, get_theme(canonical).unwrap_or(CRUSH));
+    let canonical = name
+        .and_then(|n| THEME_NAMES.iter().position(|&t| t == n))
+        .map(|idx| THEME_NAMES[idx])
+        .unwrap_or("crush");
+    if no_color_enabled() {
+        return (canonical, NO_COLOR_THEME);
     }
-    ("crush", CRUSH)
+    (canonical, get_theme(canonical).unwrap_or(CRUSH))
 }
 
 /// Apply a named theme in place. Returns the canonical theme name if found.
 pub fn apply_theme(target: &mut Theme, name: &str) -> Option<&'static str> {
     let idx = THEME_NAMES.iter().position(|&t| t == name)?;
     let canonical = THEME_NAMES[idx];
-    *target = get_theme(canonical)?;
+    *target = if no_color_enabled() {
+        NO_COLOR_THEME
+    } else {
+        get_theme(canonical)?
+    };
     Some(canonical)
 }
 

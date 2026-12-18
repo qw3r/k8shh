@@ -1,5 +1,8 @@
+pub mod backup_modal;
 pub mod diff_confirm_modal;
 pub mod filter_bar;
+pub mod help_modal;
+pub mod key_diff_modal;
 pub mod multiline_editor;
 pub mod secret_list;
 pub mod secret_row;

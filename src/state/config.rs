@@ -5,12 +5,14 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppConfig {
     /// Secret names ending with any of these suffixes are hidden from the picker.
     pub exclude_suffixes: Vec<String>,
     /// Named theme: crush (default) | amber | catppuccin-mocha | tokyo-night | nord | dracula
     pub theme: Option<String>,
+    /// Mask secret values in the main table by default (toggleable with `H`).
+    pub mask_values: bool,
 }
 
 /// Always hidden, regardless of config.
@@ -30,6 +32,7 @@ exclude_suffixes = []
 #[derive(Debug, Deserialize, Default)]
 struct RawConfig {
     theme: Option<String>,
+    mask_values: Option<bool>,
     secrets: Option<RawSecretsConfig>,
 }
 
@@ -64,6 +67,7 @@ pub fn load_config() -> AppConfig {
 fn load_config_from(path: &PathBuf) -> AppConfig {
     let mut user_suffixes: Vec<String> = Vec::new();
     let mut theme: Option<String> = None;
+    let mut mask_values = false;
 
     match fs::read_to_string(path) {
         Ok(content) => {
@@ -77,6 +81,9 @@ fn load_config_from(path: &PathBuf) -> AppConfig {
                     && !t.is_empty()
                 {
                     theme = Some(t);
+                }
+                if let Some(m) = raw.mask_values {
+                    mask_values = m;
                 }
             }
         }
@@ -104,6 +111,7 @@ fn load_config_from(path: &PathBuf) -> AppConfig {
     AppConfig {
         exclude_suffixes,
         theme,
+        mask_values,
     }
 }
 

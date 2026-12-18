@@ -4,10 +4,11 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 
 use crate::k8s::types::Entry;
 use crate::theme::Theme;
+use crate::util::mask::MaskMode;
 
 use super::secret_row::{EditingField, RowStatus, render_secret_row};
 use super::text_field::TextFieldState;
@@ -41,6 +42,7 @@ pub fn render_secret_list(
     editing_text: Option<&TextFieldState>,
     empty_hint: Option<&str>,
     dim: bool,
+    mask_mode: MaskMode,
     name_column_offset: isize,
     theme: &Theme,
 ) {
@@ -103,8 +105,8 @@ pub fn render_secret_list(
 
     // Body rows
     if entries.is_empty() {
-        let hint = empty_hint
-            .unwrap_or("(no entries — press “a” to add, or choose a secret above)");
+        let hint =
+            empty_hint.unwrap_or("(no entries — press “a” to add, or choose a secret above)");
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!("   {hint}"),
@@ -138,7 +140,18 @@ pub fn render_secret_list(
                 value_width,
                 row_edit,
                 dim,
+                mask_mode,
                 theme,
+            );
+        }
+        if entries.len() > body_rows {
+            let mut sb_state = ScrollbarState::new(entries.len()).position(selected_index);
+            frame.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                    .thumb_style(Style::default().fg(theme.accent))
+                    .track_style(Style::default().fg(theme.border)),
+                layout[1],
+                &mut sb_state,
             );
         }
     }

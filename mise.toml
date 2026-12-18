@@ -5,6 +5,10 @@ rust = "stable"
 description = "Run the TUI (debug build)"
 run = "cargo run"
 
+[tasks."dev:mock"]
+description = "Run the TUI against an in-memory mock cluster (offline)"
+run = "cargo run -- --mock"
+
 [tasks.start]
 description = "Run the TUI (debug build)"
 run = "cargo run"
@@ -22,8 +26,12 @@ description = "Build optimized release binary"
 run = "cargo build --release"
 
 [tasks.test]
-description = "Run unit tests"
+description = "Run all unit and E2E tests"
 run = "cargo test"
+
+[tasks."test:e2e"]
+description = "Run E2E user-journey and randomized fuzz tests"
+run = "cargo test --test e2e"
 
 [tasks.lint]
 description = "Run clippy lints across all targets"

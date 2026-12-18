@@ -18,6 +18,9 @@ fn mode_label(mode: &Mode) -> &'static str {
         Mode::AuthError { .. } => "AUTH",
         Mode::RestartProgress { .. } => "RESTART",
         Mode::ThemeSelect => "THEME",
+        Mode::BackupModal => "BACKUPS",
+        Mode::KeyDiff { .. } => "DIFF",
+        Mode::Help => "HELP",
     }
 }
 
@@ -129,7 +132,7 @@ pub fn render_status_bar(
             spans.push(Span::styled(
                 label,
                 Style::default()
-                    .fg(Color::Black)
+                    .fg(theme.on)
                     .bg(bg)
                     .add_modifier(Modifier::BOLD),
             ));

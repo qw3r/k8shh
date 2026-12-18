@@ -2,11 +2,13 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Paragraph};
 
 use crate::k8s::types::Entry;
 use crate::theme::Theme;
 use crate::util::json::is_json;
+use crate::util::mask::{MaskMode, mask_value_for_display};
+use crate::util::text::truncate_display;
 
 use super::text_field::TextFieldState;
 
@@ -26,42 +28,27 @@ pub enum EditingField {
 
 fn marker(status: RowStatus, theme: &Theme) -> (char, Option<Color>) {
     match status {
-        RowStatus::New => ('+', Some(Color::Green)),
+        RowStatus::New => ('+', Some(theme.success)),
         RowStatus::Renamed => ('»', Some(theme.accent)),
-        RowStatus::Changed => ('~', Some(Color::Yellow)),
+        RowStatus::Changed => ('~', Some(theme.warn)),
         RowStatus::Unchanged => (' ', None),
     }
 }
 
-fn truncate_str(s: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let count = s.chars().count();
-    if count > max_chars {
-        let take = max_chars.saturating_sub(1);
-        let prefix: String = s.chars().take(take).collect();
-        format!("{prefix}…")
-    } else {
-        s.to_string()
-    }
+fn truncate_str(s: &str, max_cells: usize) -> String {
+    truncate_display(s, max_cells)
 }
 
 fn build_value_preview(
     entry: &Entry,
     dim: bool,
+    mask_mode: MaskMode,
     max_width: usize,
     theme: &Theme,
 ) -> Line<'static> {
     if entry.binary {
-        let mut style = Style::default().add_modifier(Modifier::DIM);
-        if dim {
-            style = style.add_modifier(Modifier::DIM);
-        }
-        return Line::from(Span::styled(
-            truncate_str(&entry.value, max_width),
-            style,
-        ));
+        let style = Style::default().add_modifier(Modifier::DIM);
+        return Line::from(Span::styled(truncate_str(&entry.value, max_width), style));
     }
 
     let mut spans = Vec::new();
@@ -84,10 +71,14 @@ fn build_value_preview(
             Style::default().add_modifier(Modifier::DIM),
         ));
     } else {
-        let one_line = entry.value.replace('\n', "↵");
+        let display = mask_value_for_display(&entry.key, &entry.value, mask_mode);
+        let fully_masked = display == "••••••••";
+        let one_line = display.replace('\n', "↵");
         let mut style = Style::default();
         if dim {
             style = style.add_modifier(Modifier::DIM);
+        } else if fully_masked {
+            style = style.fg(theme.muted);
         }
         spans.push(Span::styled(truncate_str(&one_line, remaining), style));
     }
@@ -106,10 +97,19 @@ pub fn render_secret_row(
     value_width: u16,
     editing: Option<(EditingField, &TextFieldState)>,
     dim: bool,
+    mask_mode: MaskMode,
     theme: &Theme,
 ) {
     if area.height == 0 || area.width < 6 {
         return;
+    }
+
+    let is_editing = editing.is_some();
+    if is_editing && !dim {
+        frame.render_widget(
+            Block::default().style(Style::default().bg(theme.panel)),
+            area,
+        );
     }
 
     let (m_ch, m_color) = marker(status, theme);
@@ -125,27 +125,50 @@ pub fn render_secret_row(
 
     // Prefix: cursor bar + status marker
     let mut bar_style = Style::default();
-    if selected && !dim {
+    if is_editing && !dim {
+        bar_style = bar_style
+            .fg(theme.warn)
+            .bg(theme.panel)
+            .add_modifier(Modifier::BOLD);
+    } else if selected && !dim {
         bar_style = bar_style.fg(theme.accent);
     }
     if dim {
         bar_style = bar_style.add_modifier(Modifier::DIM);
     }
     let mut marker_style = Style::default();
+    if is_editing && !dim {
+        marker_style = marker_style.bg(theme.panel);
+    }
     if dim {
         marker_style = marker_style.add_modifier(Modifier::DIM);
     } else if let Some(c) = m_color {
         marker_style = marker_style.fg(c);
     }
+    let bar_glyph = if is_editing && !dim {
+        "▸"
+    } else if selected && !dim {
+        "▌"
+    } else {
+        " "
+    };
     let prefix = Line::from(vec![
-        Span::styled(if selected && !dim { "▌" } else { " " }, bar_style),
+        Span::styled(bar_glyph, bar_style),
         Span::styled(format!("{m_ch} "), marker_style),
     ]);
-    frame.render_widget(Paragraph::new(prefix), cols[0]);
+    let mut prefix_widget = Paragraph::new(prefix);
+    if is_editing && !dim {
+        prefix_widget = prefix_widget.style(Style::default().bg(theme.panel));
+    }
+    frame.render_widget(prefix_widget, cols[0]);
 
     // Name column
     let name_line = match editing {
-        Some((EditingField::Name, field)) => field.render_line(true, name_width as usize),
+        Some((EditingField::Name, field)) => {
+            let cx = cols[1].x + field.cursor_x_offset(name_width as usize);
+            frame.set_cursor_position((cx, cols[1].y));
+            field.render_line(true, name_width as usize)
+        }
         _ => {
             let empty_key = entry.key.trim().is_empty();
             let text = if empty_key { "(unnamed)" } else { &entry.key };
@@ -153,34 +176,56 @@ pub fn render_secret_row(
             if dim {
                 style = style.add_modifier(Modifier::DIM);
             } else if empty_key {
-                style = style.fg(Color::Red);
-            } else if selected {
+                style = style.fg(theme.error);
+            } else if selected || is_editing {
                 style = style.fg(theme.accent).add_modifier(Modifier::BOLD);
             }
-            if selected && !dim {
+            if (selected || is_editing) && !dim {
                 style = style.add_modifier(Modifier::BOLD);
             }
-            Line::from(Span::styled(
-                truncate_str(text, name_width as usize),
-                style,
-            ))
+            Line::from(Span::styled(truncate_str(text, name_width as usize), style))
         }
     };
-    frame.render_widget(Paragraph::new(name_line), cols[1]);
+    let mut name_widget = Paragraph::new(name_line);
+    if is_editing && !dim {
+        let mut s = Style::default().bg(theme.panel);
+        if matches!(editing, Some((EditingField::Name, _))) {
+            s = s.fg(theme.warn).add_modifier(Modifier::BOLD);
+        }
+        name_widget = name_widget.style(s);
+    }
+    frame.render_widget(name_widget, cols[1]);
 
     // Separator
+    let sep_style = if is_editing && !dim {
+        Style::default()
+            .fg(theme.accent)
+            .bg(theme.panel)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().add_modifier(Modifier::DIM)
+    };
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " = ",
-            Style::default().add_modifier(Modifier::DIM),
-        ))),
+        Paragraph::new(Line::from(Span::styled(" = ", sep_style))),
         cols[2],
     );
 
     // Value column
     let val_line = match editing {
-        Some((EditingField::Value, field)) => field.render_line(true, value_width as usize),
-        _ => build_value_preview(entry, dim, value_width as usize, theme),
+        Some((EditingField::Value, field)) => {
+            let cx = cols[3].x + field.cursor_x_offset(value_width as usize);
+            frame.set_cursor_position((cx, cols[3].y));
+            field.render_line(true, value_width as usize)
+        }
+        _ => build_value_preview(entry, dim, mask_mode, value_width as usize, theme),
     };
-    frame.render_widget(Paragraph::new(val_line), cols[3]);
+    let mut val_widget = Paragraph::new(val_line);
+    if is_editing && !dim {
+        let mut s = Style::default().bg(theme.panel);
+        if matches!(editing, Some((EditingField::Value, _))) {
+            s = s.fg(theme.warn).add_modifier(Modifier::BOLD);
+        }
+        val_widget = val_widget.style(s);
+    }
+    frame.render_widget(val_widget, cols[3]);
 }

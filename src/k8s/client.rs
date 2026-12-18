@@ -11,83 +11,145 @@ use serde_json::json;
 use crate::state::config::{AppConfig, is_secret_hidden, load_config};
 use crate::state::store::RestartStatus;
 
+use super::mock::MockK8sClient;
 use super::secrets::entries_from_bytes;
 use super::types::{ContextInfo, LoadedSecret, MergePatchBody, SecretRef};
 
-/// Thin wrapper around `kube::Client` that loads the default kubeconfig
-/// (same one kubectl uses) and exposes just the operations the TUI needs.
+enum Backend {
+    Live {
+        kubeconfig: Box<Kubeconfig>,
+        current_context: String,
+        client: Option<Client>,
+    },
+    Mock(MockK8sClient),
+}
+
+/// Thin wrapper around `kube::Client` (or an in-memory mock backend) that loads
+/// the default kubeconfig and exposes just the operations the TUI needs.
 pub struct K8sClient {
-    kubeconfig: Kubeconfig,
-    current_context: String,
-    client: Client,
+    backend: Backend,
     config: AppConfig,
 }
 
 impl K8sClient {
-    /// Load the default kubeconfig and initialize a `kube::Client` for its current context.
-    pub async fn new() -> anyhow::Result<Self> {
+    /// Load the default kubeconfig without eagerly connecting or running auth
+    /// exec plugins. Call [`set_context`](Self::set_context) to build the
+    /// underlying `kube::Client` for a specific context.
+    pub fn new() -> anyhow::Result<Self> {
         let kubeconfig = Kubeconfig::read()?;
-        let current_context = kubeconfig.current_context.clone().unwrap_or_default();
-        let client_config =
-            Config::from_custom_kubeconfig(kubeconfig.clone(), &KubeConfigOptions::default())
-                .await?;
-        let client = Client::try_from(client_config)?;
         let config = load_config();
-        Ok(Self {
-            kubeconfig,
-            current_context,
-            client,
+        Ok(Self::from_kubeconfig(kubeconfig, config))
+    }
+
+    /// Construct a `K8sClient` backed by in-memory mock data (no cluster needed).
+    pub fn new_mock() -> Self {
+        Self {
+            backend: Backend::Mock(MockK8sClient::new()),
+            config: load_config(),
+        }
+    }
+
+    /// Construct a `K8sClient` from an already-loaded `Kubeconfig` and `AppConfig`.
+    pub fn from_kubeconfig(kubeconfig: Kubeconfig, config: AppConfig) -> Self {
+        let current_context = kubeconfig.current_context.clone().unwrap_or_default();
+        Self {
+            backend: Backend::Live {
+                kubeconfig: Box::new(kubeconfig),
+                current_context,
+                client: None,
+            },
             config,
-        })
+        }
+    }
+
+    fn require_live_client(&self) -> anyhow::Result<Client> {
+        match &self.backend {
+            Backend::Live { client, .. } => client
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("No active Kubernetes context selected.")),
+            Backend::Mock(_) => unreachable!("require_live_client called on mock backend"),
+        }
     }
 
     /// All contexts defined in the kubeconfig.
     pub fn list_contexts(&self) -> Vec<ContextInfo> {
-        self.kubeconfig
-            .contexts
-            .iter()
-            .map(|c| {
-                let ctx = c.context.as_ref();
-                ContextInfo {
-                    name: c.name.clone(),
-                    cluster: ctx.map(|x| x.cluster.clone()).unwrap_or_default(),
-                    user: ctx.and_then(|x| x.user.clone()).unwrap_or_default(),
-                }
-            })
-            .collect()
+        match &self.backend {
+            Backend::Live { kubeconfig, .. } => kubeconfig
+                .contexts
+                .iter()
+                .map(|c| {
+                    let ctx = c.context.as_ref();
+                    ContextInfo {
+                        name: c.name.clone(),
+                        cluster: ctx.map(|x| x.cluster.clone()).unwrap_or_default(),
+                        user: ctx.and_then(|x| x.user.clone()).unwrap_or_default(),
+                    }
+                })
+                .collect(),
+            Backend::Mock(m) => m.list_contexts(),
+        }
     }
 
     /// The currently selected context name (may be empty if none set).
     pub fn get_current_context(&self) -> &str {
-        &self.current_context
+        match &self.backend {
+            Backend::Live {
+                current_context, ..
+            } => current_context,
+            Backend::Mock(m) => m.get_current_context(),
+        }
+    }
+
+    /// Whether the underlying client is initialized for the current context.
+    pub fn is_connected(&self) -> bool {
+        match &self.backend {
+            Backend::Live { client, .. } => client.is_some(),
+            Backend::Mock(_) => true,
+        }
     }
 
     /// Switch context and rebuild the API client so the new credentials/server take effect.
     pub async fn set_context(&mut self, name: &str) -> anyhow::Result<()> {
-        let options = KubeConfigOptions {
-            context: Some(name.to_string()),
-            ..Default::default()
-        };
-        let client_config =
-            Config::from_custom_kubeconfig(self.kubeconfig.clone(), &options).await?;
-        self.client = Client::try_from(client_config)?;
-        self.current_context = name.to_string();
-        Ok(())
+        match &mut self.backend {
+            Backend::Live {
+                kubeconfig,
+                current_context,
+                client,
+            } => {
+                *current_context = name.to_string();
+                *client = None;
+                let options = KubeConfigOptions {
+                    context: Some(name.to_string()),
+                    ..Default::default()
+                };
+                let client_config =
+                    Config::from_custom_kubeconfig((**kubeconfig).clone(), &options).await?;
+                *client = Some(Client::try_from(client_config)?);
+                Ok(())
+            }
+            Backend::Mock(m) => m.set_context(name),
+        }
     }
 
     /// The default namespace declared on a context, if any.
     pub fn get_context_namespace(&self, name: &str) -> Option<String> {
-        self.kubeconfig
-            .contexts
-            .iter()
-            .find(|c| c.name == name)
-            .and_then(|c| c.context.as_ref())
-            .and_then(|ctx| ctx.namespace.clone())
+        match &self.backend {
+            Backend::Live { kubeconfig, .. } => kubeconfig
+                .contexts
+                .iter()
+                .find(|c| c.name == name)
+                .and_then(|c| c.context.as_ref())
+                .and_then(|ctx| ctx.namespace.clone()),
+            Backend::Mock(m) => m.get_context_namespace(name),
+        }
     }
 
     /// List namespace names, sorted.
     pub async fn list_namespaces(&self) -> anyhow::Result<Vec<String>> {
-        let api: Api<Namespace> = Api::all(self.client.clone());
+        if let Backend::Mock(m) = &self.backend {
+            return m.list_namespaces();
+        }
+        let api: Api<Namespace> = Api::all(self.require_live_client()?);
         let list = api.list(&ListParams::default()).await?;
         let mut names: Vec<String> = list
             .items
@@ -100,7 +162,10 @@ impl K8sClient {
 
     /// List Opaque secrets in a namespace (minus configured exclusions), sorted by name.
     pub async fn list_secrets(&self, namespace: &str) -> anyhow::Result<Vec<SecretRef>> {
-        let api: Api<Secret> = Api::namespaced(self.client.clone(), namespace);
+        if let Backend::Mock(m) = &self.backend {
+            return m.list_secrets(namespace, |name| is_secret_hidden(name, &self.config));
+        }
+        let api: Api<Secret> = Api::namespaced(self.require_live_client()?, namespace);
         let list = api.list(&ListParams::default()).await?;
         let mut refs: Vec<SecretRef> = list
             .items
@@ -123,7 +188,10 @@ impl K8sClient {
 
     /// Read a secret and map it into editable entries.
     pub async fn read_secret(&self, namespace: &str, name: &str) -> anyhow::Result<LoadedSecret> {
-        let api: Api<Secret> = Api::namespaced(self.client.clone(), namespace);
+        if let Backend::Mock(m) = &self.backend {
+            return m.read_secret(namespace, name);
+        }
+        let api: Api<Secret> = Api::namespaced(self.require_live_client()?, namespace);
         let secret = api.get(name).await?;
         let raw_data: BTreeMap<String, Vec<u8>> = secret
             .data
@@ -140,15 +208,46 @@ impl K8sClient {
         })
     }
 
+    /// Read the companion `<secret_name>-backup` Secret and return the raw
+    /// bytes of its `BACKUP` data key. Returns `Ok(None)` if the backup Secret
+    /// does not exist (HTTP 404).
+    pub async fn read_secret_backups(
+        &self,
+        namespace: &str,
+        secret_name: &str,
+    ) -> anyhow::Result<Option<Vec<u8>>> {
+        if let Backend::Mock(m) = &self.backend {
+            return m.read_secret_backups(namespace, secret_name);
+        }
+        let backup_name = format!("{secret_name}-backup");
+        let api: Api<Secret> = Api::namespaced(self.require_live_client()?, namespace);
+        let secret = match api.get(&backup_name).await {
+            Ok(s) => s,
+            Err(kube::Error::Api(status)) if status.code == 404 => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let bytes = secret
+            .data
+            .and_then(|mut d| d.remove("BACKUP"))
+            .map(|b| b.0)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Secret \"{backup_name}\" does not contain a \"BACKUP\" key.")
+            })?;
+        Ok(Some(bytes))
+    }
+
     /// Apply a JSON merge patch to a secret, touching only the keys in `body`.
     /// Returns the new resourceVersion when the server reports one.
     pub async fn patch_secret(
-        &self,
+        &mut self,
         namespace: &str,
         name: &str,
         body: &MergePatchBody,
     ) -> anyhow::Result<Option<String>> {
-        let api: Api<Secret> = Api::namespaced(self.client.clone(), namespace);
+        if let Backend::Mock(m) = &mut self.backend {
+            return m.patch_secret(namespace, name, body);
+        }
+        let api: Api<Secret> = Api::namespaced(self.require_live_client()?, namespace);
         let updated = api
             .patch(name, &PatchParams::default(), &Patch::Merge(body))
             .await?;
@@ -157,7 +256,10 @@ impl K8sClient {
 
     /// List deployments in a namespace.
     pub async fn list_deployments(&self, namespace: &str) -> anyhow::Result<Vec<Deployment>> {
-        let api: Api<Deployment> = Api::namespaced(self.client.clone(), namespace);
+        if let Backend::Mock(_) = &self.backend {
+            return Ok(Vec::new());
+        }
+        let api: Api<Deployment> = Api::namespaced(self.require_live_client()?, namespace);
         let list = api.list(&ListParams::default()).await?;
         Ok(list.items)
     }
@@ -168,6 +270,9 @@ impl K8sClient {
         namespace: &str,
         secret_name: &str,
     ) -> anyhow::Result<Vec<String>> {
+        if let Backend::Mock(m) = &self.backend {
+            return m.find_deployments_using_secret(namespace, secret_name);
+        }
         let deployments = self.list_deployments(namespace).await?;
         Ok(deployments
             .into_iter()
@@ -188,13 +293,18 @@ impl K8sClient {
     where
         F: FnMut(&str, RestartStatus),
     {
+        if let Backend::Mock(m) = &self.backend {
+            return m
+                .restart_deployments_using_secret(namespace, secret_name, on_progress)
+                .await;
+        }
         let deployments = self.list_deployments(namespace).await?;
         let targets: Vec<Deployment> = deployments
             .into_iter()
             .filter(|d| deployment_uses_secret(d, secret_name))
             .collect();
         let restarted_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        let api: Api<Deployment> = Api::namespaced(self.client.clone(), namespace);
+        let api: Api<Deployment> = Api::namespaced(self.require_live_client()?, namespace);
         let mut names = Vec::new();
 
         for dep in targets {
@@ -260,11 +370,7 @@ pub fn deployment_uses_secret(dep: &Deployment, secret: &str) -> bool {
     }
 
     for v in spec.volumes.iter().flatten() {
-        if v.secret
-            .as_ref()
-            .and_then(|s| s.secret_name.as_deref())
-            == Some(secret)
-        {
+        if v.secret.as_ref().and_then(|s| s.secret_name.as_deref()) == Some(secret) {
             return true;
         }
         if let Some(projected) = &v.projected {
@@ -287,13 +393,18 @@ pub fn deployment_uses_secret(dep: &Deployment, secret: &str) -> bool {
 
 /// Whether an error is an authentication failure (expired gcloud token, 401, etc.).
 pub fn is_auth_error(err: &anyhow::Error) -> bool {
-    if let Some(kube::Error::Api(status)) = err.downcast_ref::<kube::Error>()
-        && status.code == 401
-    {
-        return true;
+    if let Some(kube_err) = err.downcast_ref::<kube::Error>() {
+        match kube_err {
+            kube::Error::Api(status) if status.code == 401 => return true,
+            kube::Error::Auth(_) => return true,
+            _ => {}
+        }
     }
-    let msg = err.to_string().to_lowercase();
-    msg.contains("unauthorized") || msg.contains("exec plugin") || msg.contains("gcloud")
+    let msg = format!("{err:#}").to_lowercase();
+    msg.contains("unauthorized")
+        || msg.contains("exec plugin")
+        || msg.contains("gcloud")
+        || msg.contains("authentication")
 }
 
 /// Extract a human-friendly message from a kube/client error.
@@ -301,5 +412,65 @@ pub fn describe_error(err: &anyhow::Error) -> String {
     if let Some(kube::Error::Api(status)) = err.downcast_ref::<kube::Error>() {
         return status.message.clone();
     }
-    err.to_string()
+    format!("{err:#}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kube::config::{Cluster, Context, NamedCluster, NamedContext};
+
+    fn sample_kubeconfig(current: Option<&str>) -> Kubeconfig {
+        Kubeconfig {
+            clusters: vec![NamedCluster {
+                name: "dev-cluster".to_string(),
+                cluster: Some(Cluster {
+                    server: Some("https://127.0.0.1:6443".to_string()),
+                    insecure_skip_tls_verify: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            contexts: vec![NamedContext {
+                name: "dev".to_string(),
+                context: Some(Context {
+                    cluster: "dev-cluster".to_string(),
+                    namespace: Some("staging".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            current_context: current.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn empty_config() -> AppConfig {
+        AppConfig::default()
+    }
+
+    #[test]
+    fn from_kubeconfig_succeeds_without_current_context() {
+        let client = K8sClient::from_kubeconfig(sample_kubeconfig(None), empty_config());
+        assert_eq!(client.get_current_context(), "");
+        assert!(!client.is_connected());
+        let ctxs = client.list_contexts();
+        assert_eq!(ctxs.len(), 1);
+        assert_eq!(ctxs[0].name, "dev");
+        assert_eq!(
+            client.get_context_namespace("dev").as_deref(),
+            Some("staging")
+        );
+    }
+
+    #[tokio::test]
+    async fn set_context_builds_https_client() {
+        let mut client = K8sClient::from_kubeconfig(sample_kubeconfig(Some("dev")), empty_config());
+        client
+            .set_context("dev")
+            .await
+            .expect("should build kube::Client with rustls-tls");
+        assert!(client.is_connected());
+        assert_eq!(client.get_current_context(), "dev");
+    }
 }

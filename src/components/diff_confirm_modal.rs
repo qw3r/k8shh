@@ -1,24 +1,18 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 
 use crate::k8s::types::EntryChange;
 use crate::theme::Theme;
+use crate::util::text::truncate_display;
 
 use super::titled_box::render_titled_box;
 
-fn shorten(s: &str, max_chars: usize) -> String {
+fn shorten(s: &str, max_cells: usize) -> String {
     let one_line = s.replace('\n', "↵");
-    let max = max_chars.max(4);
-    let count = one_line.chars().count();
-    if count > max {
-        let prefix: String = one_line.chars().take(max - 1).collect();
-        format!("{prefix}…")
-    } else {
-        one_line
-    }
+    truncate_display(&one_line, max_cells.max(4))
 }
 
 fn change_line(change: &EntryChange, width: usize, theme: &Theme) -> Line<'static> {
@@ -75,6 +69,7 @@ pub fn render_diff_confirm_modal(
     area: Rect,
     changes: &[EntryChange],
     restart_on_save: bool,
+    scroll: &mut usize,
     theme: &Theme,
 ) {
     let extra = changes.len().to_string();
@@ -104,21 +99,29 @@ pub fn render_diff_confirm_modal(
     let body_height = chunks[0].height as usize;
 
     let mut lines = Vec::new();
+    let max_scroll = changes.len().saturating_sub(body_height);
+    *scroll = (*scroll).min(max_scroll);
+    let offset = *scroll;
     if changes.is_empty() {
         lines.push(Line::from(Span::styled("No changes to save.", dim)));
     } else {
-        let shown = changes.len().min(body_height);
-        for c in &changes[..shown] {
+        let end = (offset + body_height).min(changes.len());
+        for c in &changes[offset..end] {
             lines.push(change_line(c, area.width as usize, theme));
-        }
-        if changes.len() > shown {
-            lines.push(Line::from(Span::styled(
-                format!("…and {} more", changes.len() - shown),
-                dim,
-            )));
         }
     }
     frame.render_widget(Paragraph::new(lines), chunks[0]);
+
+    if changes.len() > body_height {
+        let mut sb_state = ScrollbarState::new(changes.len()).position(offset);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .thumb_style(Style::default().fg(theme.accent))
+                .track_style(Style::default().fg(theme.border)),
+            chunks[0],
+            &mut sb_state,
+        );
+    }
 
     let restart_line = Line::from(Span::styled(
         format!(
@@ -126,7 +129,7 @@ pub fn render_diff_confirm_modal(
             if restart_on_save { "[x]" } else { "[ ]" }
         ),
         if restart_on_save {
-            Style::default().fg(Color::Green)
+            Style::default().fg(theme.success)
         } else {
             Style::default()
         },
@@ -135,6 +138,8 @@ pub fn render_diff_confirm_modal(
 
     let help = if changes.is_empty() {
         "Esc to close"
+    } else if changes.len() > body_height {
+        "↑/↓ scroll · y/Enter confirm · space toggle restart · n/Esc cancel"
     } else {
         "y/Enter confirm · space toggle restart · n/Esc cancel"
     };

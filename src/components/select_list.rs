@@ -3,7 +3,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 
 use crate::theme::Theme;
 
@@ -86,9 +86,33 @@ impl SelectListState {
                 self.index = (safe_index + 1).min(max_index);
                 SelectAction::None
             }
+            KeyCode::PageUp => {
+                self.index = safe_index.saturating_sub(10);
+                SelectAction::None
+            }
+            KeyCode::PageDown => {
+                self.index = (safe_index + 10).min(max_index);
+                SelectAction::None
+            }
+            KeyCode::Home => {
+                self.index = 0;
+                SelectAction::None
+            }
+            KeyCode::End => {
+                self.index = max_index;
+                SelectAction::None
+            }
             KeyCode::Backspace | KeyCode::Delete => {
                 self.query.pop();
                 self.index = 0;
+                SelectAction::None
+            }
+            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.index = safe_index.saturating_sub(1);
+                SelectAction::None
+            }
+            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.index = (safe_index + 1).min(max_index);
                 SelectAction::None
             }
             KeyCode::Char(c) => {
@@ -98,7 +122,7 @@ impl SelectListState {
                 {
                     return SelectAction::None;
                 }
-                if c == '\r' || c == '\n' || c == 'T' {
+                if c == '\r' || c == '\n' {
                     return SelectAction::None;
                 }
                 self.query.push(c);
@@ -110,12 +134,7 @@ impl SelectListState {
     }
 }
 
-pub fn render_select_list(
-    frame: &mut Frame,
-    area: Rect,
-    state: &SelectListState,
-    theme: &Theme,
-) {
+pub fn render_select_list(frame: &mut Frame, area: Rect, state: &SelectListState, theme: &Theme) {
     let filtered = state.filtered();
     let extra = filtered.len().to_string();
     let inner = render_titled_box(
@@ -148,10 +167,7 @@ pub fn render_select_list(
             Span::styled("type to filter", dim),
         ]));
     } else {
-        lines.push(Line::from(Span::styled(
-            format!("/ {}", state.query),
-            dim,
-        )));
+        lines.push(Line::from(Span::styled(format!("/ {}", state.query), dim)));
     }
 
     if filtered.is_empty() {
@@ -190,4 +206,52 @@ pub fn render_select_list(
     )));
 
     frame.render_widget(Paragraph::new(lines), inner);
+
+    if filtered.len() > list_height && inner.height > 2 {
+        let sb_area = Rect {
+            x: inner.x,
+            y: inner.y + 1,
+            width: inner.width,
+            height: inner.height.saturating_sub(2),
+        };
+        let mut sb_state = ScrollbarState::new(filtered.len()).position(safe_index);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .thumb_style(Style::default().fg(theme.accent))
+                .track_style(Style::default().fg(theme.border)),
+            sb_area,
+            &mut sb_state,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_list_accepts_uppercase_t_and_paging() {
+        let items = vec![
+            SelectItem {
+                label: "alpha".to_string(),
+                value: "alpha".to_string(),
+                hint: None,
+            },
+            SelectItem {
+                label: "Test-Secret".to_string(),
+                value: "Test-Secret".to_string(),
+                hint: None,
+            },
+        ];
+        let mut st = SelectListState::new("Select", items, None);
+        st.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        assert_eq!(st.index, 1);
+        st.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        assert_eq!(st.index, 0);
+
+        st.handle_key(KeyEvent::new(KeyCode::Char('T'), KeyModifiers::SHIFT));
+        assert_eq!(st.query, "T");
+        assert_eq!(st.filtered().len(), 1);
+        assert_eq!(st.filtered()[0].value, "Test-Secret");
+    }
 }
