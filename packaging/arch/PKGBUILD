@@ -8,7 +8,7 @@ license=('MIT')
 depends=('glibc')
 options=('!debug' '!strip')
 source=("https://github.com/qw3r/k8shh/releases/download/v${pkgver}/k8shh-${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('c4656557446f6f77f7753890593f012fc843ccab9664c4ab95240d9acc54324a')
 
 package() {
   cd "${srcdir}/k8shh-${pkgver}-x86_64-unknown-linux-gnu"
