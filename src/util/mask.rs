@@ -1,0 +1,259 @@
+use serde_json::Value;
+
+/// How secret values are displayed in the main secret table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaskMode {
+    /// Default: mask only sensitive keys (tokens, api_key, secrets), sensitive
+    /// JSON fields (e.g. `secret` in EscherKeyPools), and passwords in URLs.
+    #[default]
+    Smart,
+    /// Show all values in plaintext.
+    Reveal,
+    /// Mask every non-empty value.
+    HideAll,
+}
+
+impl MaskMode {
+    /// Rotate through `Smart -> Reveal -> HideAll -> Smart`.
+    pub fn next(self) -> Self {
+        match self {
+            MaskMode::Smart => MaskMode::Reveal,
+            MaskMode::Reveal => MaskMode::HideAll,
+            MaskMode::HideAll => MaskMode::Smart,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MaskMode::Smart => "smart",
+            MaskMode::Reveal => "reveal",
+            MaskMode::HideAll => "hide all",
+        }
+    }
+}
+
+const MASK_STR: &str = "••••••••";
+const SHORT_MASK: &str = "••••";
+
+fn normalize_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn is_sensitive_name(name: &str) -> bool {
+    let norm = normalize_name(name);
+    if norm.is_empty() {
+        return false;
+    }
+    const PATTERNS: &[&str] = &[
+        "secret",
+        "token",
+        "apikey",
+        "password",
+        "passwd",
+        "privatekey",
+        "accesskey",
+        "signingkey",
+        "encryptionkey",
+        "authkey",
+        "credential",
+        "passphrase",
+        "bearer",
+        "jwt",
+        "stripekey",
+    ];
+    PATTERNS.iter().any(|p| norm.contains(p))
+}
+
+/// Mask the password portion of URL/connection strings like
+/// `postgres://user:password@host:5432/db` or `redis://:secret@host`.
+/// Returns `Some(masked)` if at least one connection-string password was masked.
+pub fn mask_connection_string(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    let mut changed = false;
+
+    while let Some(scheme_pos) = rest.find("://") {
+        let after_scheme_idx = scheme_pos + 3;
+        out.push_str(&rest[..after_scheme_idx]);
+        let after_scheme = &rest[after_scheme_idx..];
+
+        // Authority runs until '/', '?', '#', or whitespace/quote.
+        let auth_end = after_scheme
+            .find(['/', '?', '#', ' ', '\t', '\n', '\r', '"', '\''])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..auth_end];
+
+        if let Some(at_pos) = authority.rfind('@') {
+            let userinfo = &authority[..at_pos];
+            let hostport = &authority[at_pos..]; // includes '@'
+            if let Some(colon_pos) = userinfo.find(':') {
+                let user = &userinfo[..colon_pos];
+                let pass = &userinfo[colon_pos + 1..];
+                if !pass.is_empty() {
+                    out.push_str(user);
+                    out.push(':');
+                    out.push_str(SHORT_MASK);
+                    out.push_str(hostport);
+                    changed = true;
+                } else {
+                    out.push_str(authority);
+                }
+            } else {
+                out.push_str(authority);
+            }
+        } else {
+            out.push_str(authority);
+        }
+
+        rest = &after_scheme[auth_end..];
+    }
+
+    if changed {
+        out.push_str(rest);
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn mask_json_value(val: &mut Value, parent_sensitive: bool) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                let key_sensitive = is_sensitive_name(k);
+                match v {
+                    Value::String(s) => {
+                        if key_sensitive && !s.is_empty() {
+                            *s = SHORT_MASK.to_string();
+                        } else if let Some(masked) = mask_connection_string(s) {
+                            *s = masked;
+                        }
+                    }
+                    _ => mask_json_value(v, parent_sensitive || key_sensitive),
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                match item {
+                    Value::String(s) => {
+                        if parent_sensitive && !s.is_empty() {
+                            *s = SHORT_MASK.to_string();
+                        } else if let Some(masked) = mask_connection_string(s) {
+                            *s = masked;
+                        }
+                    }
+                    _ => mask_json_value(item, parent_sensitive),
+                }
+            }
+        }
+        Value::String(s) => {
+            if parent_sensitive && !s.is_empty() {
+                *s = SHORT_MASK.to_string();
+            } else if let Some(masked) = mask_connection_string(s) {
+                *s = masked;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Produce the display string for a secret value under `mode`.
+pub fn mask_value_for_display(key: &str, value: &str, mode: MaskMode) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    match mode {
+        MaskMode::Reveal => value.to_string(),
+        MaskMode::HideAll => MASK_STR.to_string(),
+        MaskMode::Smart => {
+            // 1. If it's a JSON object/array, selectively mask sensitive fields
+            //    (e.g. `secret` in EscherKeyPools) and connection strings inside JSON.
+            let trimmed = value.trim();
+            if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                && let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed)
+            {
+                let key_is_escher = normalize_name(key).contains("escher");
+                let key_is_sensitive = !key_is_escher && is_sensitive_name(key);
+                mask_json_value(&mut parsed, key_is_sensitive);
+                return serde_json::to_string(&parsed).unwrap_or_else(|_| value.to_string());
+            }
+
+            // 2. Connection strings: keep host/user/db visible, mask only password.
+            if let Some(masked) = mask_connection_string(value) {
+                return masked;
+            }
+
+            // 3. Sensitive env-var key names (tokens, api_key, secret, password, etc.).
+            if is_sensitive_name(key) {
+                return MASK_STR.to_string();
+            }
+
+            // 4. Otherwise show as-is.
+            value.to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_masks_connection_string_password_only() {
+        let out = mask_value_for_display(
+            "DATABASE_URL",
+            "postgres://app:s3cr3t@db.example.test:5432/appdb",
+            MaskMode::Smart,
+        );
+        assert_eq!(out, "postgres://app:••••@db.example.test:5432/appdb");
+    }
+
+    #[test]
+    fn smart_masks_escher_key_pools_secret_field_only() {
+        let raw = r#"[{"keyId":"app_v1","secret":"super_secret_123","acceptOnly":0}]"#;
+        let out = mask_value_for_display("ESCHER_KEY_POOLS", raw, MaskMode::Smart);
+        assert!(out.contains("app_v1"));
+        assert!(out.contains("\"secret\":\"••••\""));
+        assert!(!out.contains("super_secret_123"));
+    }
+
+    #[test]
+    fn smart_masks_tokens_and_api_keys_but_leaves_plain_config_visible() {
+        assert_eq!(
+            mask_value_for_display("API_KEY", "demo-123", MaskMode::Smart),
+            "••••••••"
+        );
+        assert_eq!(
+            mask_value_for_display("LEGACY_TOKEN", "tok_001", MaskMode::Smart),
+            "••••••••"
+        );
+        assert_eq!(
+            mask_value_for_display("LOG_LEVEL", "warn", MaskMode::Smart),
+            "warn"
+        );
+        assert_eq!(
+            mask_value_for_display("MAX_CONCURRENCY", "32", MaskMode::Smart),
+            "32"
+        );
+    }
+
+    #[test]
+    fn mode_rotation_and_hide_all_and_reveal() {
+        assert_eq!(MaskMode::Smart.next(), MaskMode::Reveal);
+        assert_eq!(MaskMode::Reveal.next(), MaskMode::HideAll);
+        assert_eq!(MaskMode::HideAll.next(), MaskMode::Smart);
+
+        assert_eq!(
+            mask_value_for_display("LOG_LEVEL", "warn", MaskMode::HideAll),
+            "••••••••"
+        );
+        assert_eq!(
+            mask_value_for_display("API_KEY", "demo-123", MaskMode::Reveal),
+            "demo-123"
+        );
+    }
+}

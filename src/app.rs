@@ -3,21 +3,27 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, poll, read};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind, poll, read,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::{Frame, Terminal};
 use tokio::sync::{Mutex, mpsc};
 
+use crate::components::backup_modal::{BackupModalAction, BackupModalState, render_backup_modal};
 use crate::components::diff_confirm_modal::render_diff_confirm_modal;
-use crate::components::filter_bar::render_filter_bar;
+use crate::components::filter_bar::{FilterBarProps, render_filter_bar};
+use crate::components::help_modal::render_help_modal;
+use crate::components::key_diff_modal::render_key_diff_modal;
 use crate::components::secret_list::render_secret_list;
 use crate::components::secret_row::EditingField;
 use crate::components::select_list::{
@@ -30,9 +36,10 @@ use crate::components::toolbar::render_toolbar;
 use crate::components::value_editor_modal::{
     ValueModalAction, ValueModalState, render_value_editor_modal,
 };
+use crate::k8s::backups::{materialize_snapshot_entries, parse_backup_json};
 use crate::k8s::client::{K8sClient, describe_error, is_auth_error};
 use crate::k8s::secrets::{build_merge_patch, compute_changes, find_duplicate_keys, is_dirty};
-use crate::k8s::types::{ContextInfo, Entry, LoadedSecret, SecretRef};
+use crate::k8s::types::{BackupScope, ContextInfo, Entry, LoadedSecret, SecretRef};
 use crate::state::config::{load_config, save_theme_name};
 use crate::state::persistence::{
     LastSelection, PerContextSelection, get_per_context_selection, load_last_selection,
@@ -43,7 +50,9 @@ use crate::state::store::{
     RetryAction, SelectKind, Status, StatusKind, TOOLBAR_CONTROLS, ToolbarControl, reduce,
 };
 use crate::theme::{THEME_NAMES, Theme, apply_theme, resolve_theme};
+use crate::util::clipboard::copy_osc52;
 use crate::util::json::is_json;
+use crate::util::mask::MaskMode;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SCAN_W: usize = 7; // ░▒▓█▓▒░
@@ -70,6 +79,7 @@ pub enum AppEvent {
         current_context: Option<String>,
         current_namespace: Option<String>,
         remembered_secret: Option<String>,
+        context_error: Option<K8sErr>,
     },
     InitError(String),
     NamespacesLoaded(Result<Vec<String>, K8sErr>),
@@ -102,12 +112,19 @@ pub enum AppEvent {
         status: RestartStatus,
     },
     RestartFinished,
+    BackupsLoaded {
+        namespace: String,
+        secret: String,
+        scope: BackupScope,
+        result: Result<Option<Vec<u8>>, K8sErr>,
+    },
 }
 
 pub struct App {
     pub state: AppState,
     pub theme: Theme,
     pub theme_name: String,
+    mock: bool,
     client: Option<Arc<Mutex<K8sClient>>>,
     tx: mpsc::UnboundedSender<AppEvent>,
     rx: mpsc::UnboundedReceiver<AppEvent>,
@@ -118,22 +135,42 @@ pub struct App {
     text_field: Option<TextFieldState>,
     select_state: Option<SelectListState>,
     value_modal: Option<ValueModalState>,
+    backup_modal: Option<BackupModalState>,
+    confirm_save_scroll: usize,
+    key_diff_scroll: usize,
+    help_scroll: usize,
 }
 
 impl App {
     pub fn new() -> Self {
+        Self::new_with_mock(false)
+    }
+
+    pub fn new_with_mock(mock: bool) -> Self {
         let cfg = load_config();
         let (canonical_theme, theme) = resolve_theme(cfg.theme.as_deref());
         let (tx, rx) = mpsc::unbounded_channel();
 
-        let mut state = AppState::default();
-        state.loading = true;
-        state.loading_message = Some("Loading kubeconfig…".to_string());
+        let state = AppState {
+            loading: true,
+            loading_message: Some(if mock {
+                "Loading mock cluster…".to_string()
+            } else {
+                "Loading kubeconfig…".to_string()
+            }),
+            mask_mode: if cfg.mask_values {
+                MaskMode::HideAll
+            } else {
+                MaskMode::Smart
+            },
+            ..AppState::default()
+        };
 
         Self {
             state,
             theme,
             theme_name: canonical_theme.to_string(),
+            mock,
             client: None,
             tx,
             rx,
@@ -144,7 +181,73 @@ impl App {
             text_field: None,
             select_state: None,
             value_modal: None,
+            backup_modal: None,
+            confirm_save_scroll: 0,
+            key_diff_scroll: 0,
+            help_scroll: 0,
         }
+    }
+
+    /// Construct an `App` backed by `MockK8sClient` and synchronously load its
+    /// initial context, namespace, secrets, and `storefront` secret (for E2E tests).
+    pub async fn new_mock_ready() -> Self {
+        let mut app = Self::new_with_mock(true);
+        app.spawn_init();
+        app.drain_events_until_idle(Duration::from_millis(200))
+            .await;
+        app
+    }
+
+    /// Process any queued async `AppEvent`s until the app is no longer loading
+    /// (or until `timeout` elapses). Useful in headless E2E tests.
+    pub async fn drain_events_until_idle(&mut self, timeout: Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            while let Ok(ev) = self.rx.try_recv() {
+                self.handle_event(ev);
+            }
+            if !self.state.loading {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, self.rx.recv()).await {
+                Ok(Some(ev)) => self.handle_event(ev),
+                _ => break,
+            }
+        }
+    }
+
+    /// Whether the app has requested exit (`Ctrl+Q` / `Ctrl+C`).
+    pub fn should_quit(&self) -> bool {
+        self.should_quit
+    }
+
+    /// Headless entry point for sending a key event in E2E / fuzz tests.
+    pub fn send_key(&mut self, key: KeyEvent, term_size: (u16, u16)) {
+        self.handle_key_inner(key, None, term_size);
+    }
+
+    /// Headless entry point for sending a bracketed paste event in E2E / fuzz tests.
+    pub fn send_paste(&mut self, text: &str) {
+        self.handle_paste(text);
+    }
+
+    /// Headless entry point for sending a mouse event in E2E / fuzz tests.
+    pub fn send_mouse(&mut self, mouse: MouseEvent) {
+        self.handle_mouse(mouse);
+    }
+
+    /// Draw the current UI state into any Ratatui `Frame` (including `TestBackend`).
+    pub fn draw_frame(&mut self, frame: &mut Frame) {
+        self.render(frame);
+    }
+
+    /// Current scroll offset of the Help modal (for testing).
+    pub fn help_scroll(&self) -> usize {
+        self.help_scroll
     }
 
     fn dispatch(&mut self, action: Action) {
@@ -158,13 +261,11 @@ impl App {
 
         if clear_status {
             self.status_deadline = None;
-        } else if track_status {
-            if let Some(st) = &self.state.status {
-                if st.kind == StatusKind::Error {
-                    self.status_deadline = None;
-                } else {
-                    self.status_deadline = Some(Instant::now() + Duration::from_secs(3));
-                }
+        } else if track_status && let Some(st) = &self.state.status {
+            if st.kind == StatusKind::Error {
+                self.status_deadline = None;
+            } else {
+                self.status_deadline = Some(Instant::now() + Duration::from_secs(3));
             }
         }
     }
@@ -196,8 +297,28 @@ impl App {
 
     fn spawn_init(&self) {
         let tx = self.tx.clone();
+        let mock = self.mock;
         tokio::spawn(async move {
-            let mut client = match K8sClient::new().await {
+            if mock {
+                let client = K8sClient::new_mock();
+                let contexts = client.list_contexts();
+                let context = Some(client.get_current_context().to_string());
+                let ns = context
+                    .as_deref()
+                    .and_then(|c| client.get_context_namespace(c));
+                let initial_secret = Some("storefront".to_string());
+                let _ = tx.send(AppEvent::InitDone {
+                    client: Arc::new(Mutex::new(client)),
+                    contexts,
+                    current_context: context,
+                    current_namespace: ns,
+                    remembered_secret: initial_secret,
+                    context_error: None,
+                });
+                return;
+            }
+
+            let mut client = match K8sClient::new() {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = tx.send(AppEvent::InitError(describe_error(&e)));
@@ -222,14 +343,6 @@ impl App {
                 context = Some(last_ctx.clone());
             }
 
-            if let Some(ctx) = &context
-                && Some(ctx.as_str()) != kube_current.as_deref()
-                && let Err(e) = client.set_context(ctx).await
-            {
-                let _ = tx.send(AppEvent::InitError(describe_error(&e)));
-                return;
-            }
-
             let remembered_ns = match (&last, &context) {
                 (Some(l), Some(ctx)) if l.context.as_deref() == Some(ctx.as_str()) => {
                     l.namespace.clone()
@@ -251,12 +364,23 @@ impl App {
                 _ => None,
             };
 
+            let context_error = if let Some(ctx) = &context {
+                client
+                    .set_context(ctx)
+                    .await
+                    .err()
+                    .map(|e| K8sErr::from_anyhow(&e))
+            } else {
+                None
+            };
+
             let _ = tx.send(AppEvent::InitDone {
                 client: Arc::new(Mutex::new(client)),
                 contexts,
                 current_context: context,
                 current_namespace: ns,
                 remembered_secret,
+                context_error,
             });
         });
     }
@@ -265,13 +389,21 @@ impl App {
         let Some(client) = self.client.clone() else {
             return;
         };
+        let current_ctx = self.state.current_context.clone();
         self.dispatch(Action::SetLoading {
             loading: true,
             message: None,
         });
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let guard = client.lock().await;
+            let mut guard = client.lock().await;
+            if !guard.is_connected()
+                && let Some(ctx) = current_ctx.as_deref()
+                && let Err(e) = guard.set_context(ctx).await
+            {
+                let _ = tx.send(AppEvent::NamespacesLoaded(Err(K8sErr::from_anyhow(&e))));
+                return;
+            }
             let res = guard
                 .list_namespaces()
                 .await
@@ -399,7 +531,7 @@ impl App {
         });
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let guard = client.lock().await;
+            let mut guard = client.lock().await;
             if let Err(e) = guard.patch_secret(&namespace, &secret, &patch).await {
                 let _ = tx.send(AppEvent::SaveCompleted {
                     result: Err(K8sErr::from_anyhow(&e)),
@@ -463,6 +595,41 @@ impl App {
         });
     }
 
+    fn perform_open_backups(&mut self, scope: BackupScope) {
+        let (Some(namespace), Some(secret)) = (
+            self.state.current_namespace.clone(),
+            self.state.current_secret.clone(),
+        ) else {
+            self.set_info("No secret loaded.");
+            return;
+        };
+        self.spawn_load_backups(namespace, secret, scope);
+    }
+
+    fn spawn_load_backups(&mut self, namespace: String, secret: String, scope: BackupScope) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.dispatch(Action::SetLoading {
+            loading: true,
+            message: Some("Loading backups…".to_string()),
+        });
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let guard = client.lock().await;
+            let res = guard
+                .read_secret_backups(&namespace, &secret)
+                .await
+                .map_err(|e| K8sErr::from_anyhow(&e));
+            let _ = tx.send(AppEvent::BackupsLoaded {
+                namespace,
+                secret,
+                scope,
+                result: res,
+            });
+        });
+    }
+
     fn handle_event(&mut self, ev: AppEvent) {
         match ev {
             AppEvent::InitDone {
@@ -471,6 +638,7 @@ impl App {
                 current_context,
                 current_namespace,
                 remembered_secret,
+                context_error,
             } => {
                 self.client = Some(client);
                 self.dispatch(Action::SetLoading {
@@ -482,9 +650,12 @@ impl App {
                     current: current_context.clone(),
                 });
                 if current_context.is_none() {
-                    self.set_info(
-                        "No current context set — press Enter on “context” to choose one.",
-                    );
+                    if self.state.contexts.is_empty() {
+                        self.set_info("No contexts found in kubeconfig.");
+                    } else {
+                        // No previous selection yet — prompt for a context right away.
+                        self.open_select(SelectKind::Context);
+                    }
                     return;
                 }
                 if let Some(ns) = &current_namespace {
@@ -497,6 +668,10 @@ impl App {
                 };
                 if let Some(idx) = TOOLBAR_CONTROLS.iter().position(|&c| c == ctrl) {
                     self.dispatch(Action::SetToolbarIndex(idx));
+                }
+                if let Some(err) = context_error {
+                    self.set_auth_or_error(err, RetryAction::LoadNamespaces);
+                    return;
                 }
                 self.spawn_load_namespaces();
                 if let Some(ns) = current_namespace {
@@ -548,12 +723,14 @@ impl App {
                         let ctx = self.state.current_context.clone();
                         self.dispatch(Action::LoadedSecret { loaded, focus_list });
                         self.dispatch(Action::SetStatus(None));
-                        save_last_selection(&LastSelection {
-                            context: ctx,
-                            namespace: Some(namespace),
-                            secret: Some(name),
-                            per_context: None,
-                        });
+                        if !self.mock {
+                            save_last_selection(&LastSelection {
+                                context: ctx,
+                                namespace: Some(namespace),
+                                secret: Some(name),
+                                per_context: None,
+                            });
+                        }
                     }
                     Err(err) => {
                         self.set_auth_or_error(err, RetryAction::LoadSecret { namespace, name });
@@ -650,6 +827,46 @@ impl App {
                 self.dispatch(Action::UpdateRestartItem { name, status });
             }
             AppEvent::RestartFinished => {}
+            AppEvent::BackupsLoaded {
+                namespace,
+                secret,
+                scope,
+                result,
+            } => {
+                self.dispatch(Action::SetLoading {
+                    loading: false,
+                    message: None,
+                });
+                match result {
+                    Ok(None) => {
+                        self.set_info(format!("No backup secret ({secret}-backup) found."));
+                    }
+                    Ok(Some(bytes)) => match parse_backup_json(&bytes) {
+                        Ok(snapshots) => {
+                            if snapshots.is_empty() {
+                                self.set_info(format!("No backups stored in {secret}-backup."));
+                            } else {
+                                self.backup_modal =
+                                    Some(BackupModalState::new(secret, snapshots, scope));
+                                self.dispatch(Action::OpenBackupModal);
+                            }
+                        }
+                        Err(e) => {
+                            self.set_error(format!("Failed to parse BACKUP JSON: {e}"));
+                        }
+                    },
+                    Err(err) => {
+                        self.set_auth_or_error(
+                            err,
+                            RetryAction::LoadBackups {
+                                namespace,
+                                secret,
+                                scope,
+                            },
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -687,12 +904,7 @@ impl App {
             self.set_info("No secret loaded.");
             return;
         }
-        if self
-            .state
-            .entries
-            .iter()
-            .any(|e| e.key.trim().is_empty())
-        {
+        if self.state.entries.iter().any(|e| e.key.trim().is_empty()) {
             self.set_error("Every entry needs a name.");
             return;
         }
@@ -759,6 +971,11 @@ impl App {
             }
             RetryAction::Save => self.handle_save(),
             RetryAction::Restart => self.perform_restart(),
+            RetryAction::LoadBackups {
+                namespace,
+                secret,
+                scope,
+            } => self.spawn_load_backups(namespace, secret, scope),
         }
     }
 
@@ -771,14 +988,24 @@ impl App {
         paused.store(true, Ordering::SeqCst);
         self.dispatch(Action::CloseMode);
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        let _ = execute!(
+            io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste,
+            LeaveAlternateScreen
+        );
         println!("\nRunning: gcloud auth login\n");
 
         let status = std::process::Command::new("gcloud")
             .args(["auth", "login"])
             .status();
 
-        let _ = execute!(io::stdout(), EnterAlternateScreen);
+        let _ = execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableMouseCapture
+        );
         let _ = enable_raw_mode();
         let _ = terminal.clear();
         paused.store(false, Ordering::SeqCst);
@@ -893,6 +1120,7 @@ impl App {
             ToolbarControl::Reset => self.handle_reset(),
             ToolbarControl::Save => self.handle_save(),
             ToolbarControl::Restart => self.perform_restart(),
+            ToolbarControl::Backups => self.perform_open_backups(BackupScope::Overall),
         }
     }
 
@@ -925,7 +1153,7 @@ impl App {
 
     fn open_value_modal(&mut self, entry_id: String, sub: ModalSub) {
         if let Some(entry) = self.state.entries.iter().find(|e| e.id == entry_id) {
-            self.value_modal = Some(ValueModalState::new(entry));
+            self.value_modal = Some(ValueModalState::new(entry, sub));
             self.dispatch(Action::OpenValueModal { entry_id, sub });
         }
     }
@@ -960,6 +1188,134 @@ impl App {
         }
     }
 
+    fn copy_to_clipboard(&mut self, value: &str, label: &str) {
+        match copy_osc52(value) {
+            Ok(()) => self.set_info(format!("Copied {label} to clipboard.")),
+            Err(e) => self.set_error(format!("Clipboard copy failed: {e}")),
+        }
+    }
+
+    fn handle_paste(&mut self, text: &str) {
+        if self.state.loading {
+            return;
+        }
+        match &self.state.mode {
+            Mode::Filter => {
+                if let Some(tf) = &mut self.text_field
+                    && let TextFieldAction::Changed(v) = tf.insert_str(text)
+                {
+                    self.dispatch(Action::SetFilter(v));
+                }
+            }
+            Mode::EditName { .. } | Mode::EditValue { .. } => {
+                if let Some(tf) = &mut self.text_field {
+                    let _ = tf.insert_str(text);
+                }
+            }
+            Mode::ValueModal {
+                sub: ModalSub::Edit,
+                ..
+            } => {
+                if let Some(vm) = &mut self.value_modal {
+                    vm.paste(text);
+                }
+            }
+            Mode::BackupModal => {
+                if let Some(bm) = &mut self.backup_modal {
+                    bm.paste(text);
+                }
+            }
+            Mode::Select { .. } | Mode::ThemeSelect => {
+                if let Some(sel) = &mut self.select_state {
+                    let cleaned: String =
+                        text.chars().filter(|&c| c != '\r' && c != '\n').collect();
+                    if !cleaned.is_empty() {
+                        sel.query.push_str(&cleaned);
+                        sel.index = 0;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.state.loading {
+            return;
+        }
+        let delta: isize = match mouse.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            _ => return,
+        };
+        match self.state.mode {
+            Mode::Browse => {
+                let count = self.filtered_entries().len();
+                if count > 0 {
+                    self.dispatch(Action::ListMove {
+                        delta,
+                        count: Some(count),
+                    });
+                }
+            }
+            Mode::Select { .. } | Mode::ThemeSelect => {
+                if let Some(sel) = &mut self.select_state {
+                    let code = if delta < 0 {
+                        KeyCode::Up
+                    } else {
+                        KeyCode::Down
+                    };
+                    let _ = sel.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+                }
+            }
+            Mode::ConfirmSave => {
+                if delta < 0 {
+                    self.confirm_save_scroll = self.confirm_save_scroll.saturating_sub(1);
+                } else {
+                    self.confirm_save_scroll = self.confirm_save_scroll.saturating_add(1);
+                }
+            }
+            Mode::Help => {
+                if delta < 0 {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                } else {
+                    self.help_scroll = self.help_scroll.saturating_add(1);
+                }
+            }
+            Mode::KeyDiff { .. } => {
+                if delta < 0 {
+                    self.key_diff_scroll = self.key_diff_scroll.saturating_sub(1);
+                } else {
+                    self.key_diff_scroll = self.key_diff_scroll.saturating_add(1);
+                }
+            }
+            Mode::ValueModal {
+                sub: ModalSub::View,
+                ..
+            } => {
+                if let Some(vm) = &mut self.value_modal {
+                    if delta < 0 {
+                        vm.scroll = vm.scroll.saturating_sub(1);
+                    } else {
+                        vm.scroll = vm.scroll.saturating_add(1);
+                    }
+                }
+            }
+            Mode::BackupModal => {
+                if let Some(bm) = &mut self.backup_modal {
+                    let code = if delta < 0 {
+                        KeyCode::Up
+                    } else {
+                        KeyCode::Down
+                    };
+                    let _ =
+                        bm.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &self.state.entries);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn handle_key(
         &mut self,
         key: KeyEvent,
@@ -967,23 +1323,73 @@ impl App {
         paused: &Arc<AtomicBool>,
         term_size: (u16, u16),
     ) {
+        self.handle_key_inner(key, Some((terminal, paused)), term_size);
+    }
+
+    fn handle_key_inner(
+        &mut self,
+        key: KeyEvent,
+        live_term: Option<(&mut Terminal<CrosstermBackend<Stdout>>, &Arc<AtomicBool>)>,
+        term_size: (u16, u16),
+    ) {
         if key.kind != KeyEventKind::Press {
             return;
         }
 
-        if self.state.loading {
-            if key.code == KeyCode::Char('q') {
+        // Ctrl+Q / Ctrl+C quits cleanly from any mode (confirming if dirty, immediate if already prompting/loading).
+        if matches!(key.code, KeyCode::Char('q' | 'c'))
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            if self.state.loading
+                || matches!(
+                    self.state.mode,
+                    Mode::ConfirmDiscard {
+                        pending: PendingAction::Quit
+                    }
+                )
+            {
                 self.should_quit = true;
+            } else {
+                self.handle_quit();
             }
+            return;
+        }
+
+        if self.state.loading {
             return;
         }
 
         let is_text_editing = matches!(
             self.state.mode,
-            Mode::EditName { .. } | Mode::EditValue { .. } | Mode::Filter
-        );
+            Mode::EditName { .. }
+                | Mode::EditValue { .. }
+                | Mode::Filter
+                | Mode::ValueModal {
+                    sub: ModalSub::Edit,
+                    ..
+                }
+                | Mode::Select { .. }
+                | Mode::ThemeSelect
+        ) || self.backup_modal.as_ref().is_some_and(|bm| bm.filtering);
         if !is_text_editing && key.code == KeyCode::Char('T') {
             self.open_theme_select();
+            return;
+        }
+        let is_option_h = (matches!(key.code, KeyCode::Char('h' | 'H'))
+            && key.modifiers.contains(KeyModifiers::ALT))
+            || matches!(key.code, KeyCode::Char('˙'));
+        if !is_text_editing && is_option_h {
+            self.dispatch(Action::CycleMaskMode);
+            self.set_info(format!("Mask mode: {}.", self.state.mask_mode.label()));
+            return;
+        }
+        if !is_text_editing && key.code == KeyCode::Char('?') {
+            if matches!(self.state.mode, Mode::Help) {
+                self.dispatch(Action::CloseMode);
+            } else {
+                self.help_scroll = 0;
+                self.dispatch(Action::OpenHelp);
+            }
             return;
         }
 
@@ -1021,7 +1427,9 @@ impl App {
                                 .entries
                                 .iter()
                                 .find(|e| e.id == entry_id)
-                                .is_some_and(|e| e.original_key.is_none() && e.key.trim().is_empty());
+                                .is_some_and(|e| {
+                                    e.original_key.is_none() && e.key.trim().is_empty()
+                                });
                             if should_delete {
                                 self.dispatch(Action::DeleteEntry(entry_id));
                             } else {
@@ -1102,18 +1510,44 @@ impl App {
                             self.value_modal = None;
                             self.dispatch(Action::CommitValue { entry_id, value });
                         }
+                        ValueModalAction::Copy(val) => {
+                            self.copy_to_clipboard(&val, "value");
+                        }
                         ValueModalAction::None => {}
                     }
                 }
             }
             Mode::ConfirmSave => {
-                let has_changes = !compute_changes(&self.state.original, &self.state.entries).is_empty();
+                let changes = compute_changes(&self.state.original, &self.state.entries);
+                let has_changes = !changes.is_empty();
                 match key.code {
-                    KeyCode::Esc | KeyCode::Char('n') => self.dispatch(Action::CloseMode),
+                    KeyCode::Esc | KeyCode::Char('n') => {
+                        self.confirm_save_scroll = 0;
+                        self.dispatch(Action::CloseMode);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.confirm_save_scroll = self.confirm_save_scroll.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.confirm_save_scroll = self
+                            .confirm_save_scroll
+                            .saturating_add(1)
+                            .min(changes.len().saturating_sub(1));
+                    }
+                    KeyCode::PageUp => {
+                        self.confirm_save_scroll = self.confirm_save_scroll.saturating_sub(10);
+                    }
+                    KeyCode::PageDown => {
+                        self.confirm_save_scroll = self
+                            .confirm_save_scroll
+                            .saturating_add(10)
+                            .min(changes.len().saturating_sub(1));
+                    }
                     KeyCode::Char(' ') | KeyCode::Char('r') => {
                         self.dispatch(Action::ToggleRestartOnSave);
                     }
                     KeyCode::Enter | KeyCode::Char('y') => {
+                        self.confirm_save_scroll = 0;
                         if has_changes {
                             let restart = self.state.restart_on_save;
                             self.dispatch(Action::CloseMode);
@@ -1132,7 +1566,11 @@ impl App {
             },
             Mode::AuthError { retry, .. } => match key.code {
                 KeyCode::Esc => self.dispatch(Action::CloseMode),
-                KeyCode::Char('l') => self.run_gcloud_login(retry, terminal, paused),
+                KeyCode::Char('l') => {
+                    if let Some((terminal, paused)) = live_term {
+                        self.run_gcloud_login(retry, terminal, paused);
+                    }
+                }
                 KeyCode::Enter | KeyCode::Char('r') => self.run_retry(retry),
                 _ => {}
             },
@@ -1146,16 +1584,101 @@ impl App {
                     self.dispatch(Action::CloseMode);
                 }
             }
+            Mode::BackupModal => {
+                let action = if let Some(bm) = &mut self.backup_modal {
+                    bm.handle_key(key, &self.state.entries)
+                } else {
+                    BackupModalAction::Close
+                };
+                match action {
+                    BackupModalAction::None => {}
+                    BackupModalAction::Close => {
+                        self.backup_modal = None;
+                        self.dispatch(Action::CloseMode);
+                    }
+                    BackupModalAction::RestoreKey { key, value } => {
+                        self.dispatch(Action::RestoreBackupKey { key, value });
+                    }
+                    BackupModalAction::RestoreSnapshot { snapshot_index } => {
+                        let materialized = self
+                            .backup_modal
+                            .as_ref()
+                            .and_then(|bm| bm.snapshots.get(snapshot_index))
+                            .map(|snap| materialize_snapshot_entries(snap, &self.state.original));
+                        self.backup_modal = None;
+                        if let Some(entries) = materialized {
+                            self.dispatch(Action::RestoreBackupSnapshot { entries });
+                        } else {
+                            self.dispatch(Action::CloseMode);
+                        }
+                    }
+                    BackupModalAction::Copy(val) => {
+                        self.copy_to_clipboard(&val, "backup value");
+                    }
+                }
+            }
+            Mode::KeyDiff { .. } => match key.code {
+                KeyCode::Esc | KeyCode::Char('d') | KeyCode::Char('q') | KeyCode::Enter => {
+                    self.dispatch(Action::CloseMode);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.key_diff_scroll = self.key_diff_scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.key_diff_scroll = self.key_diff_scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    self.key_diff_scroll = self.key_diff_scroll.saturating_sub(10);
+                }
+                KeyCode::PageDown => {
+                    self.key_diff_scroll = self.key_diff_scroll.saturating_add(10);
+                }
+                KeyCode::Home => {
+                    self.key_diff_scroll = 0;
+                }
+                _ => {}
+            },
+            Mode::Help => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
+                    self.dispatch(Action::CloseMode);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.help_scroll = self.help_scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    self.help_scroll = self.help_scroll.saturating_sub(10);
+                }
+                KeyCode::PageDown => {
+                    self.help_scroll = self.help_scroll.saturating_add(10);
+                }
+                KeyCode::Home => {
+                    self.help_scroll = 0;
+                }
+                _ => {}
+            },
             Mode::Browse => self.handle_browse_key(key),
         }
     }
 
     fn handle_browse_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Char('q') => {
-                self.handle_quit();
-                return;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('u') => {
+                    self.dispatch(Action::Undo);
+                    return;
+                }
+                KeyCode::Char('r') => {
+                    self.dispatch(Action::Redo);
+                    return;
+                }
+                _ => {}
             }
+        }
+
+        match key.code {
             KeyCode::Tab => {
                 let next = if self.state.focus_zone == FocusZone::Toolbar {
                     FocusZone::List
@@ -1181,6 +1704,15 @@ impl App {
                 self.open_theme_select();
                 return;
             }
+            KeyCode::Char('B') => {
+                self.perform_open_backups(BackupScope::Overall);
+                return;
+            }
+            KeyCode::Char('H') => {
+                self.dispatch(Action::CycleMaskMode);
+                self.set_info(format!("Mask mode: {}.", self.state.mask_mode.label()));
+                return;
+            }
             KeyCode::Char('/') => {
                 self.text_field = Some(TextFieldState::new(self.state.filter.clone()));
                 self.dispatch(Action::OpenFilter);
@@ -1193,13 +1725,29 @@ impl App {
             _ => {}
         }
 
+        if self.state.focus_zone == FocusZone::Toolbar {
+            match key.code {
+                KeyCode::Left | KeyCode::Char('h') => self.dispatch(Action::ToolbarMove(-1)),
+                KeyCode::Right | KeyCode::Char('l') => self.dispatch(Action::ToolbarMove(1)),
+                KeyCode::Down => self.dispatch(Action::FocusZone(FocusZone::List)),
+                KeyCode::Enter => self.activate_toolbar(),
+                KeyCode::Char('b') => self.perform_open_backups(BackupScope::Overall),
+                _ => {}
+            }
+            return;
+        }
+
         let count = self.filtered_entries().len();
         match key.code {
             KeyCode::Up => {
-                self.dispatch(Action::ListMove {
-                    delta: -1,
-                    count: Some(count),
-                });
+                if self.state.selected_index == 0 || count == 0 {
+                    self.dispatch(Action::FocusZone(FocusZone::Toolbar));
+                } else {
+                    self.dispatch(Action::ListMove {
+                        delta: -1,
+                        count: Some(count),
+                    });
+                }
                 return;
             }
             KeyCode::Down => {
@@ -1242,35 +1790,63 @@ impl App {
             _ => {}
         }
 
-        if self.state.focus_zone == FocusZone::Toolbar {
-            match key.code {
-                KeyCode::Left | KeyCode::Char('h') => self.dispatch(Action::ToolbarMove(-1)),
-                KeyCode::Right | KeyCode::Char('l') => self.dispatch(Action::ToolbarMove(1)),
-                KeyCode::Enter => self.activate_toolbar(),
-                _ => {}
-            }
-            return;
-        }
-
         // List zone
         match key.code {
-            KeyCode::Enter | KeyCode::Char('v') => {
+            KeyCode::Char('b') => {
+                let selected_key = self
+                    .filtered_entries()
+                    .get(self.state.selected_index)
+                    .map(|e| e.key.clone());
+                let scope = match selected_key {
+                    Some(k) if !k.trim().is_empty() => BackupScope::Key(k),
+                    _ => BackupScope::Overall,
+                };
+                self.perform_open_backups(scope);
+            }
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.begin_edit(EditingField::Name);
+            }
+            KeyCode::Enter => {
                 if let Some((id, binary, value)) = self.selected_entry_id_and_binary() {
-                    if !binary && is_json(&value) {
+                    if !binary && (is_json(&value) || value.contains('\n')) {
                         self.open_value_modal(id, ModalSub::Edit);
                     } else {
                         self.begin_edit(EditingField::Value);
                     }
                 }
             }
-            KeyCode::Char('k') | KeyCode::Char('n') => {
+            KeyCode::Char('v') => {
+                if let Some((id, _, _)) = self.selected_entry_id_and_binary() {
+                    self.open_value_modal(id, ModalSub::View);
+                }
+            }
+            KeyCode::Char('n') => {
                 self.begin_edit(EditingField::Name);
+            }
+            KeyCode::Char('k') => {
+                if self.state.selected_index == 0 || count == 0 {
+                    self.dispatch(Action::FocusZone(FocusZone::Toolbar));
+                } else {
+                    self.dispatch(Action::ListMove {
+                        delta: -1,
+                        count: Some(count),
+                    });
+                }
             }
             KeyCode::Char('j') => {
                 self.dispatch(Action::ListMove {
                     delta: 1,
                     count: Some(count),
                 });
+            }
+            KeyCode::Char('y') => {
+                if let Some((_, binary, value)) = self.selected_entry_id_and_binary() {
+                    if binary {
+                        self.set_info("Binary value cannot be copied as text.");
+                    } else {
+                        self.copy_to_clipboard(&value, "value");
+                    }
+                }
             }
             KeyCode::Char('a') => {
                 if !self.state.filter.is_empty() {
@@ -1288,9 +1864,29 @@ impl App {
                     self.text_field = Some(TextFieldState::new(key_str));
                 }
             }
-            KeyCode::Char('d') => {
+            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if let Some((id, _, _)) = self.selected_entry_id_and_binary() {
                     self.dispatch(Action::DeleteEntry(id));
+                }
+            }
+            KeyCode::Char('d') => {
+                let filtered = self.filtered_entries();
+                if let Some(entry) = filtered.get(self.state.selected_index) {
+                    let orig = entry
+                        .original_key
+                        .as_deref()
+                        .and_then(|ok| self.state.original.iter().find(|o| o.key == ok));
+                    let has_change = match orig {
+                        None => true,
+                        Some(o) => o.key != entry.key || (!entry.binary && o.value != entry.value),
+                    };
+                    if has_change {
+                        let id = entry.id.clone();
+                        self.key_diff_scroll = 0;
+                        self.dispatch(Action::OpenKeyDiff(id));
+                    } else {
+                        self.set_info(format!("No unsaved changes for \"{}\".", entry.key));
+                    }
                 }
             }
             KeyCode::Char('[') | KeyCode::Char('<') => {
@@ -1305,7 +1901,25 @@ impl App {
 
     fn render(&mut self, frame: &mut Frame) {
         let size = frame.area();
-        if size.width < 20 || size.height < 8 {
+        if size.width < 40 || size.height < 10 {
+            let msg = Paragraph::new(Line::from(Span::styled(
+                format!(
+                    "Terminal too small ({}×{}, min 40×10)",
+                    size.width, size.height
+                ),
+                Style::default().fg(self.theme.warn),
+            )))
+            .alignment(Alignment::Center);
+            let y = size.y + size.height / 2;
+            frame.render_widget(
+                msg,
+                Rect {
+                    x: size.x,
+                    y,
+                    width: size.width,
+                    height: 1,
+                },
+            );
             return;
         }
 
@@ -1329,7 +1943,7 @@ impl App {
         }
 
         let dirty = self.dirty();
-        render_toolbar(frame, chunks[0], &self.state, dirty, &self.theme);
+        render_toolbar(frame, chunks[0], &self.state, dirty, self.mock, &self.theme);
 
         let has_overlay = self.state.loading
             || !matches!(
@@ -1344,9 +1958,9 @@ impl App {
 
         let help = if matches!(self.state.mode, Mode::Browse) {
             if self.state.focus_zone == FocusZone::Toolbar {
-                "←/→ select · Enter open · Tab list · s save · r reload · x reset · T theme · q quit"
+                "←/→ select · Enter open · Tab list · B backups · s save · ⌥h mask · ? help · ^q quit"
             } else {
-                "↑/↓ row · Enter edit · k key · v value · Tab toolbar · / search · a add · d del · s save · [/] col · T theme · q quit"
+                "↑/↓ row · Enter edit · v view · ⇧Enter key · d diff · ^d del · y copy · b/B backups · / search · a add · s save · ⌥h mask · ^q quit"
             }
         } else {
             ""
@@ -1354,13 +1968,7 @@ impl App {
         render_status_bar(frame, chunks[2], &self.state, dirty, help, &self.theme);
     }
 
-    fn render_middle_list(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        show_filter: bool,
-        dim: bool,
-    ) {
+    fn render_middle_list(&self, frame: &mut Frame, area: Rect, show_filter: bool, dim: bool) {
         let filtered = self.filtered_entries();
         let selected_index = if filtered.is_empty() {
             0
@@ -1408,12 +2016,14 @@ impl App {
             render_filter_bar(
                 frame,
                 parts[0],
-                &self.state.filter,
-                tf,
-                matches!(self.state.mode, Mode::Filter),
-                filtered.len(),
-                self.state.entries.len(),
-                &self.theme,
+                FilterBarProps {
+                    query: &self.state.filter,
+                    field: tf,
+                    active: matches!(self.state.mode, Mode::Filter),
+                    match_count: filtered.len(),
+                    total: self.state.entries.len(),
+                    theme: &self.theme,
+                },
             );
             parts[1]
         } else {
@@ -1444,12 +2054,13 @@ impl App {
             self.text_field.as_ref(),
             empty_hint,
             dim,
+            self.state.mask_mode,
             self.state.name_column_offset,
             &self.theme,
         );
     }
 
-    fn render_overlay(&self, frame: &mut Frame, middle_area: Rect) {
+    fn render_overlay(&mut self, frame: &mut Frame, middle_area: Rect) {
         let modal_w = ((middle_area.width as usize * 75) / 100)
             .max(20)
             .min(middle_area.width as usize) as u16;
@@ -1465,8 +2076,7 @@ impl App {
 
         if self.state.loading {
             let loading_w = ((middle_area.width as usize * 55) / 100)
-                .min(52)
-                .max(20)
+                .clamp(20, 52)
                 .min(middle_area.width as usize) as u16;
             let loading_h = 7u16.min(middle_area.height);
             let rect = centered_rect(middle_area, loading_w, loading_h);
@@ -1491,7 +2101,7 @@ impl App {
             Mode::ValueModal { entry_id, sub } => {
                 if let (Some(entry), Some(vm)) = (
                     self.state.entries.iter().find(|e| e.id == *entry_id),
-                    &self.value_modal,
+                    &mut self.value_modal,
                 ) {
                     let wide = is_json(&entry.value);
                     let rect = if wide {
@@ -1510,6 +2120,7 @@ impl App {
                     rect,
                     &changes,
                     self.state.restart_on_save,
+                    &mut self.confirm_save_scroll,
                     &self.theme,
                 );
             }
@@ -1564,11 +2175,41 @@ impl App {
                 frame.render_widget(Paragraph::new(lines), inner);
             }
             Mode::RestartProgress { items } => {
-                let h = ((items.len() + 5) as u16)
-                    .max(6)
-                    .min(middle_area.height);
+                let h = ((items.len() + 5) as u16).max(6).min(middle_area.height);
                 let rect = centered_rect(middle_area, modal_w, h);
                 self.render_restart_progress_modal(frame, rect, items);
+            }
+            Mode::BackupModal => {
+                if let Some(bm) = &mut self.backup_modal {
+                    let rect = centered_rect(middle_area, wide_w, wide_h);
+                    render_backup_modal(frame, rect, bm, &self.state.entries, &self.theme);
+                }
+            }
+            Mode::KeyDiff { entry_id } => {
+                if let Some(entry) = self.state.entries.iter().find(|e| e.id == *entry_id) {
+                    let orig = entry
+                        .original_key
+                        .as_deref()
+                        .and_then(|ok| self.state.original.iter().find(|o| o.key == ok));
+                    let wide = is_json(&entry.value) || orig.is_some_and(|o| is_json(&o.value));
+                    let rect = if wide {
+                        centered_rect(middle_area, wide_w, wide_h)
+                    } else {
+                        centered_rect(middle_area, modal_w, modal_h)
+                    };
+                    render_key_diff_modal(
+                        frame,
+                        rect,
+                        entry,
+                        orig,
+                        &mut self.key_diff_scroll,
+                        &self.theme,
+                    );
+                }
+            }
+            Mode::Help => {
+                let rect = centered_rect(middle_area, modal_w, modal_h);
+                render_help_modal(frame, rect, &mut self.help_scroll, &self.theme);
             }
             _ => {}
         }
@@ -1618,11 +2259,7 @@ impl App {
             Span::styled("─".repeat(trail), Style::default().fg(self.theme.border)),
         ]);
 
-        let msg = self
-            .state
-            .loading_message
-            .as_deref()
-            .unwrap_or("Loading…");
+        let msg = self.state.loading_message.as_deref().unwrap_or("Loading…");
 
         let lines = vec![
             scan_line,
@@ -1630,19 +2267,14 @@ impl App {
             Line::from(msg.to_string()),
             Line::default(),
             Line::from(Span::styled(
-                "q quit",
+                "^q quit",
                 Style::default().fg(self.theme.muted),
             )),
         ];
         frame.render_widget(Paragraph::new(lines), inner);
     }
 
-    fn render_restart_progress_modal(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        items: &[RestartItem],
-    ) {
+    fn render_restart_progress_modal(&self, frame: &mut Frame, area: Rect, items: &[RestartItem]) {
         let extra = format!(
             "{} deployment{}",
             items.len(),
@@ -1681,8 +2313,8 @@ impl App {
                     SPINNER[self.restart_tick % SPINNER.len()],
                     self.theme.accent,
                 ),
-                RestartStatus::Done => ("✓", Color::Green),
-                RestartStatus::Error => ("✗", Color::Red),
+                RestartStatus::Done => ("✓", self.theme.success),
+                RestartStatus::Error => ("✗", self.theme.error),
                 RestartStatus::Pending => ("·", self.theme.accent),
             };
             let mut spans = vec![
@@ -1746,11 +2378,21 @@ fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
 
 fn restore_terminal() {
     let _ = disable_raw_mode();
-    let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    let _ = execute!(
+        io::stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        LeaveAlternateScreen
+    );
 }
 
-/// Run the interactive Ratatui TUI.
+/// Run the interactive Ratatui TUI against the default kubeconfig.
 pub async fn run() -> anyhow::Result<()> {
+    run_with_options(false).await
+}
+
+/// Run the interactive Ratatui TUI, optionally using the in-memory mock backend.
+pub async fn run_with_options(mock: bool) -> anyhow::Result<()> {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore_terminal();
@@ -1759,19 +2401,27 @@ pub async fn run() -> anyhow::Result<()> {
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableMouseCapture
+    )?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = run_loop(&mut terminal).await;
+    let res = run_loop(&mut terminal, mock).await;
 
     restore_terminal();
     let _ = terminal.show_cursor();
     res
 }
 
-async fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> anyhow::Result<()> {
-    let mut app = App::new();
+async fn run_loop(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    mock: bool,
+) -> anyhow::Result<()> {
+    let mut app = App::new_with_mock(mock);
     app.spawn_init();
 
     let (term_tx, mut term_rx) = mpsc::unbounded_channel::<Event>();
@@ -1804,6 +2454,10 @@ async fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> anyhow::
             break;
         }
 
+        let needs_tick = app.state.loading
+            || matches!(app.state.mode, Mode::RestartProgress { .. })
+            || app.status_deadline.is_some();
+
         tokio::select! {
             Some(app_ev) = app.rx.recv() => {
                 app.handle_event(app_ev);
@@ -1812,12 +2466,22 @@ async fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> anyhow::
                 }
             }
             Some(term_ev) = term_rx.recv() => {
-                if let Event::Key(key) = term_ev {
-                    let size = terminal.size()?;
-                    app.handle_key(key, terminal, &paused, (size.width, size.height));
+                match term_ev {
+                    Event::Key(key) => {
+                        let size = terminal.size()?;
+                        app.handle_key(key, terminal, &paused, (size.width, size.height));
+                    }
+                    Event::Paste(text) => {
+                        app.handle_paste(&text);
+                    }
+                    Event::Mouse(mouse) => {
+                        app.handle_mouse(mouse);
+                    }
+                    Event::Resize(_, _) => {}
+                    _ => {}
                 }
             }
-            _ = tick_interval.tick() => {
+            _ = tick_interval.tick(), if needs_tick => {
                 if app.state.loading {
                     app.ball_tick = app.ball_tick.wrapping_add(1);
                 }
@@ -1835,4 +2499,83 @@ async fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> anyhow::
 
     stop.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::KeyModifiers;
+
+    use super::*;
+
+    #[test]
+    fn vertical_focus_transitions_between_toolbar_and_list() {
+        let mut app = App::new();
+        app.dispatch(Action::SetLoading {
+            loading: false,
+            message: None,
+        });
+        app.dispatch(Action::LoadedSecret {
+            loaded: LoadedSecret {
+                name: "app".to_string(),
+                namespace: "default".to_string(),
+                secret_type: "Opaque".to_string(),
+                resource_version: Some("1".to_string()),
+                entries: vec![
+                    Entry {
+                        id: "e1".to_string(),
+                        key: "A".to_string(),
+                        value: "1".to_string(),
+                        original_key: Some("A".to_string()),
+                        binary: false,
+                    },
+                    Entry {
+                        id: "e2".to_string(),
+                        key: "B".to_string(),
+                        value: "2".to_string(),
+                        original_key: Some("B".to_string()),
+                        binary: false,
+                    },
+                ],
+            },
+            focus_list: false,
+        });
+        assert_eq!(app.state.focus_zone, FocusZone::Toolbar);
+
+        // Up in toolbar stays in toolbar
+        app.handle_browse_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.state.focus_zone, FocusZone::Toolbar);
+
+        // Down in toolbar moves focus to list (top row)
+        app.handle_browse_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.state.focus_zone, FocusZone::List);
+        assert_eq!(app.state.selected_index, 0);
+
+        // Down moves to second row; Up moves back to first row (still in list)
+        app.handle_browse_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.state.selected_index, 1);
+        app.handle_browse_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.state.focus_zone, FocusZone::List);
+        assert_eq!(app.state.selected_index, 0);
+
+        // Up on top row moves focus back to toolbar
+        app.handle_browse_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.state.focus_zone, FocusZone::Toolbar);
+
+        // Tab still switches to List
+        app.handle_browse_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.state.focus_zone, FocusZone::List);
+
+        // H / Option+H rotates mask mode: Smart -> Reveal -> HideAll -> Smart
+        assert_eq!(app.state.mask_mode, MaskMode::Smart);
+        app.handle_browse_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::SHIFT));
+        assert_eq!(app.state.mask_mode, MaskMode::Reveal);
+        app.handle_browse_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::SHIFT));
+        assert_eq!(app.state.mask_mode, MaskMode::HideAll);
+        app.handle_browse_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::SHIFT));
+        assert_eq!(app.state.mask_mode, MaskMode::Smart);
+
+        // Shift+Enter edits the key name
+        app.handle_browse_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert!(matches!(app.state.mode, Mode::EditName { .. }));
+    }
 }

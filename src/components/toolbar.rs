@@ -6,21 +6,22 @@ use ratatui::widgets::Paragraph;
 
 use crate::state::store::{AppState, FocusZone, TOOLBAR_CONTROLS, ToolbarControl};
 use crate::theme::Theme;
+use crate::util::mask::MaskMode;
+use crate::util::text::truncate_display;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn truncate(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count > max_chars {
-        let take = max_chars.saturating_sub(1);
-        let prefix: String = s.chars().take(take).collect();
-        format!("{prefix}…")
-    } else {
-        s.to_string()
-    }
+fn truncate(s: &str, max_cells: usize) -> String {
+    truncate_display(s, max_cells)
 }
 
-fn push_chip(spans: &mut Vec<Span<'static>>, label: &str, value: &str, active: bool, theme: &Theme) {
+fn push_chip(
+    spans: &mut Vec<Span<'static>>,
+    label: &str,
+    value: &str,
+    active: bool,
+    theme: &Theme,
+) {
     if active {
         spans.push(Span::styled(
             format!(" {label} {value} "),
@@ -47,9 +48,10 @@ fn push_button(
     active: bool,
     color: Option<Color>,
     disabled: bool,
+    compact: bool,
     theme: &Theme,
 ) {
-    spans.push(Span::raw("  "));
+    spans.push(Span::raw(if compact { " " } else { "  " }));
     if active {
         spans.push(Span::styled(
             format!(" {label} "),
@@ -76,6 +78,7 @@ pub fn render_toolbar(
     area: Rect,
     state: &AppState,
     dirty: bool,
+    mock: bool,
     theme: &Theme,
 ) {
     if area.height < 2 || area.width < 4 {
@@ -86,8 +89,8 @@ pub fn render_toolbar(
         .constraints([Constraint::Length(1), Constraint::Length(1)])
         .split(area);
 
-    // Row 0: centered branding
-    let title = Line::from(vec![
+    // Row 0: centered branding + optional MOCK / MASKED badges
+    let mut title_spans = vec![
         Span::styled(
             "k8shh ",
             Style::default()
@@ -95,9 +98,32 @@ pub fn render_toolbar(
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(VERSION, Style::default().fg(theme.muted)),
-    ]);
+    ];
+    if mock {
+        title_spans.push(Span::raw("  "));
+        title_spans.push(Span::styled(
+            " MOCK ",
+            Style::default()
+                .fg(theme.on)
+                .bg(theme.warn)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    let (mask_label, mask_bg) = match state.mask_mode {
+        MaskMode::Smart => (" HIDE: smart ", theme.muted),
+        MaskMode::Reveal => (" REVEALED ", theme.error),
+        MaskMode::HideAll => (" HIDE: all ", theme.accent),
+    };
+    title_spans.push(Span::raw("  "));
+    title_spans.push(Span::styled(
+        mask_label,
+        Style::default()
+            .fg(theme.on)
+            .bg(mask_bg)
+            .add_modifier(Modifier::BOLD),
+    ));
     frame.render_widget(
-        Paragraph::new(title).alignment(Alignment::Center),
+        Paragraph::new(Line::from(title_spans)).alignment(Alignment::Center),
         rows[0],
     );
 
@@ -114,9 +140,17 @@ pub fn render_toolbar(
         in_toolbar && TOOLBAR_CONTROLS.get(state.toolbar_index) == Some(&ctrl)
     };
 
-    let ctx_val = truncate(state.current_context.as_deref().unwrap_or("—"), 20);
-    let ns_val = truncate(state.current_namespace.as_deref().unwrap_or("—"), 16);
-    let sec_val = truncate(state.current_secret.as_deref().unwrap_or("—"), 20);
+    let compact = inner.width < 96;
+    let (ctx_max, ns_max, sec_max) = if inner.width < 84 {
+        (10, 9, 10)
+    } else if compact {
+        (14, 12, 14)
+    } else {
+        (20, 16, 20)
+    };
+    let ctx_val = truncate(state.current_context.as_deref().unwrap_or("—"), ctx_max);
+    let ns_val = truncate(state.current_namespace.as_deref().unwrap_or("—"), ns_max);
+    let sec_val = truncate(state.current_secret.as_deref().unwrap_or("—"), sec_max);
 
     let mut left_spans = Vec::new();
     push_chip(
@@ -150,6 +184,7 @@ pub fn render_toolbar(
         is_active(ToolbarControl::Reload),
         None,
         false,
+        compact,
         theme,
     );
     push_button(
@@ -158,6 +193,7 @@ pub fn render_toolbar(
         is_active(ToolbarControl::Reset),
         None,
         false,
+        compact,
         theme,
     );
     push_button(
@@ -166,6 +202,7 @@ pub fn render_toolbar(
         is_active(ToolbarControl::Save),
         if dirty { Some(theme.warn) } else { None },
         !dirty,
+        compact,
         theme,
     );
     push_button(
@@ -174,6 +211,16 @@ pub fn render_toolbar(
         is_active(ToolbarControl::Restart),
         None,
         state.current_secret.is_none(),
+        compact,
+        theme,
+    );
+    push_button(
+        &mut right_spans,
+        "backups",
+        is_active(ToolbarControl::Backups),
+        None,
+        state.current_secret.is_none(),
+        compact,
         theme,
     );
 

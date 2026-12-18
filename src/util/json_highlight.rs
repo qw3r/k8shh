@@ -35,9 +35,7 @@ fn scan_number_end(bytes: &[u8], start: usize) -> Option<usize> {
     if i == digit_start {
         return None;
     }
-    if bytes.get(i) == Some(&b'.')
-        && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
-    {
+    if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
         i += 1;
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
@@ -181,7 +179,10 @@ mod tests {
     #[test]
     fn highlights_keys_strings_numbers_bools_null_and_punct() {
         let theme = get_theme("crush").unwrap();
-        let line = highlight_json_line(r#"  "host": "localhost", "port": 5432, "ok": true, "x": null"#, &theme);
+        let line = highlight_json_line(
+            r#"  "host": "localhost", "port": 5432, "ok": true, "x": null"#,
+            &theme,
+        );
         let texts: Vec<&str> = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(
             texts,
