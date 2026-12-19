@@ -1,3 +1,5 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -47,8 +49,35 @@ fn build_value_preview(
     theme: &Theme,
 ) -> Line<'static> {
     if entry.binary {
-        let style = Style::default().add_modifier(Modifier::DIM);
-        return Line::from(Span::styled(truncate_str(&entry.value, max_width), style));
+        let mut spans = Vec::new();
+        let badge_style = if dim {
+            Style::default().add_modifier(Modifier::DIM)
+        } else {
+            Style::default().fg(theme.warn)
+        };
+        let text_style = Style::default().add_modifier(Modifier::DIM);
+        spans.push(Span::styled("[bin]", badge_style));
+        let remaining = max_width.saturating_sub(6);
+        if remaining > 0 {
+            spans.push(Span::raw(" "));
+            let preview = if mask_mode == MaskMode::HideAll {
+                "••••••••".to_string()
+            } else {
+                let raw_text = entry
+                    .raw_bytes
+                    .as_deref()
+                    .map(|b| STANDARD.encode(b))
+                    .unwrap_or_else(|| entry.value.clone());
+                let excerpt = truncate_str(&raw_text, 20.min(remaining));
+                if let Some(bytes) = &entry.raw_bytes {
+                    truncate_str(&format!("{excerpt} ({}B)", bytes.len()), remaining)
+                } else {
+                    excerpt
+                }
+            };
+            spans.push(Span::styled(preview, text_style));
+        }
+        return Line::from(spans);
     }
 
     let mut spans = Vec::new();
