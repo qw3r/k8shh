@@ -572,11 +572,14 @@ pub fn reduce(state: &mut AppState, action: Action) {
         }
         Action::RestoreBackupKey { key, value } => match value {
             Some((val, binary)) => {
-                state.undo_stack.push(state.entries.clone());
-                if let Some(existing) = state.entries.iter_mut().find(|e| e.key == key) {
-                    existing.value = val;
-                    existing.binary = binary;
+                if let Some(pos) = state.entries.iter().position(|e| e.key == key) {
+                    if state.entries[pos].value != val || state.entries[pos].binary != binary {
+                        state.undo_stack.push(state.entries.clone());
+                        state.entries[pos].value = val;
+                        state.entries[pos].binary = binary;
+                    }
                 } else {
+                    state.undo_stack.push(state.entries.clone());
                     let original_key = state
                         .original
                         .iter()
