@@ -141,6 +141,8 @@ pub struct App {
     value_modal: Option<ValueModalState>,
     backup_modal: Option<BackupModalState>,
     confirm_save_scroll: usize,
+    confirm_save_preview_scroll: usize,
+    confirm_save_focus_preview: bool,
     key_diff_scroll: usize,
     help_scroll: usize,
 }
@@ -187,6 +189,8 @@ impl App {
             value_modal: None,
             backup_modal: None,
             confirm_save_scroll: 0,
+            confirm_save_preview_scroll: 0,
+            confirm_save_focus_preview: false,
             key_diff_scroll: 0,
             help_scroll: 0,
         }
@@ -1557,31 +1561,61 @@ impl App {
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('n') => {
                         self.confirm_save_scroll = 0;
+                        self.confirm_save_preview_scroll = 0;
+                        self.confirm_save_focus_preview = false;
                         self.dispatch(Action::CloseMode);
                     }
+                    KeyCode::Tab => {
+                        self.confirm_save_focus_preview = !self.confirm_save_focus_preview;
+                    }
+                    KeyCode::Left => {
+                        self.confirm_save_focus_preview = false;
+                    }
+                    KeyCode::Right => {
+                        self.confirm_save_focus_preview = true;
+                    }
                     KeyCode::Up | KeyCode::Char('k') => {
-                        self.confirm_save_scroll = self.confirm_save_scroll.saturating_sub(1);
+                        if self.confirm_save_focus_preview {
+                            self.confirm_save_preview_scroll =
+                                self.confirm_save_preview_scroll.saturating_sub(1);
+                        } else {
+                            let next = self.confirm_save_scroll.saturating_sub(1);
+                            if next != self.confirm_save_scroll {
+                                self.confirm_save_scroll = next;
+                                self.confirm_save_preview_scroll = 0;
+                            }
+                        }
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        self.confirm_save_scroll = self
-                            .confirm_save_scroll
-                            .saturating_add(1)
-                            .min(changes.len().saturating_sub(1));
+                        if self.confirm_save_focus_preview {
+                            self.confirm_save_preview_scroll =
+                                self.confirm_save_preview_scroll.saturating_add(1);
+                        } else {
+                            let next = self
+                                .confirm_save_scroll
+                                .saturating_add(1)
+                                .min(changes.len().saturating_sub(1));
+                            if next != self.confirm_save_scroll {
+                                self.confirm_save_scroll = next;
+                                self.confirm_save_preview_scroll = 0;
+                            }
+                        }
                     }
                     KeyCode::PageUp => {
-                        self.confirm_save_scroll = self.confirm_save_scroll.saturating_sub(10);
+                        self.confirm_save_preview_scroll =
+                            self.confirm_save_preview_scroll.saturating_sub(10);
                     }
                     KeyCode::PageDown => {
-                        self.confirm_save_scroll = self
-                            .confirm_save_scroll
-                            .saturating_add(10)
-                            .min(changes.len().saturating_sub(1));
+                        self.confirm_save_preview_scroll =
+                            self.confirm_save_preview_scroll.saturating_add(10);
                     }
                     KeyCode::Char(' ') | KeyCode::Char('r') => {
                         self.dispatch(Action::ToggleRestartOnSave);
                     }
                     KeyCode::Enter | KeyCode::Char('y') => {
                         self.confirm_save_scroll = 0;
+                        self.confirm_save_preview_scroll = 0;
+                        self.confirm_save_focus_preview = false;
                         if has_changes {
                             let restart = self.state.restart_on_save;
                             self.dispatch(Action::CloseMode);
@@ -2164,14 +2198,17 @@ impl App {
             }
             Mode::ConfirmSave => {
                 let changes = compute_changes(&self.state.original, &self.state.entries);
-                let rect = centered_rect(middle_area, modal_w, modal_h);
+                let rect = centered_rect(middle_area, wide_w, wide_h);
                 render_diff_confirm_modal(
                     frame,
                     rect,
                     &changes,
+                    &self.state.original,
                     self.state.restart_on_save,
                     self.state.mask_mode,
                     &mut self.confirm_save_scroll,
+                    &mut self.confirm_save_preview_scroll,
+                    self.confirm_save_focus_preview,
                     &self.theme,
                 );
             }
