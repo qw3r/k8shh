@@ -123,7 +123,7 @@ impl ValueModalState {
             cursor,
             scroll: 0,
             is_binary,
-            binary_hex_view: is_binary,
+            binary_hex_view: false,
             opened_as_json,
             formatted: opened_as_json,
             opened_from_view: initial_sub == ModalSub::View,
@@ -133,9 +133,7 @@ impl ValueModalState {
     }
 
     fn validate_current(&self) -> Result<(), String> {
-        if self.is_binary {
-            decode_base64_forgiving(&self.draft).map(|_| ())
-        } else if self.opened_as_json {
+        if self.opened_as_json {
             self.validate_json()
         } else {
             Ok(())
@@ -144,10 +142,27 @@ impl ValueModalState {
 
     fn commit_action(&self) -> Result<ValueModalAction, String> {
         if self.is_binary {
-            let bytes = decode_base64_forgiving(&self.draft)?;
-            Ok(ValueModalAction::CommitBinary {
+            if self.draft == self.initial_draft
+                && let Ok(bytes) = decode_base64_forgiving(&self.initial_draft)
+            {
+                return Ok(ValueModalAction::CommitBinary {
+                    entry_id: self.entry_id.clone(),
+                    bytes,
+                });
+            }
+            // Do not force Base64: if the edited text decodes as Base64 into non-UTF8/NUL
+            // binary bytes, store as raw binary; otherwise commit freely as UTF-8 text.
+            if let Ok(bytes) = decode_base64_forgiving(&self.draft)
+                && (std::str::from_utf8(&bytes).is_err() || bytes.contains(&0))
+            {
+                return Ok(ValueModalAction::CommitBinary {
+                    entry_id: self.entry_id.clone(),
+                    bytes,
+                });
+            }
+            Ok(ValueModalAction::Commit {
                 entry_id: self.entry_id.clone(),
-                bytes,
+                value: self.draft.clone(),
             })
         } else {
             Ok(ValueModalAction::Commit {
@@ -380,11 +395,11 @@ pub fn render_value_editor_modal(
     let json = !state.is_binary && is_json(&state.draft);
     let kind_label = if state.is_binary {
         if sub == ModalSub::Edit {
-            "binary (base64)"
+            "binary (armored)"
         } else if state.binary_hex_view {
             "binary (hex)"
         } else {
-            "binary (base64)"
+            "binary (armored)"
         }
     } else if json {
         "JSON"
@@ -512,7 +527,7 @@ pub fn render_value_editor_modal(
     let help_text = if sub == ModalSub::View {
         if state.is_binary {
             format!(
-                "e edit base64 · x/{fmt_key} hex/base64 · y copy base64 · ↑/↓ scroll · Enter/s save · Esc cancel"
+                "e edit · x/{fmt_key} hex/text · y copy · ↑/↓ scroll · Enter/s save · Esc cancel"
             )
         } else {
             format!(
@@ -525,7 +540,7 @@ pub fn render_value_editor_modal(
             )
         }
     } else if state.is_binary {
-        format!("edit base64 · arrows move · {esc_hint}")
+        format!("type freely · arrows move · {esc_hint}")
     } else if json || state.opened_as_json {
         format!("type · arrows move · {fmt_key} format · Enter newline · {esc_hint}")
     } else {
@@ -710,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn binary_viewer_shows_hex_and_edits_base64() {
+    fn binary_viewer_shows_armored_text_toggles_hex_and_edits_freely() {
         let entry = Entry {
             id: "bin1".to_string(),
             key: "TLS_RAW_KEY".to_string(),
@@ -721,35 +736,41 @@ mod tests {
         };
         let mut st = ValueModalState::new(&entry, ModalSub::View);
         assert!(st.is_binary);
-        assert!(st.binary_hex_view);
+        // Defaults to the armored/encoded representation as stored in the secret
+        assert!(!st.binary_hex_view);
         assert_eq!(st.draft, "/wBB");
-        let hex = st.view_display_text();
-        assert!(hex.contains("ff 00 41"));
-        assert!(hex.contains("|..A|"));
+        assert_eq!(st.view_display_text(), "/wBB");
 
-        // Toggle hex -> base64 with 'x'
+        // Toggle armored -> hex with 'x'
         st.handle_key(
             KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
             ModalSub::View,
             true,
             20,
         );
-        assert!(!st.binary_hex_view);
-        assert_eq!(st.view_display_text(), "/wBB");
+        assert!(st.binary_hex_view);
+        let hex = st.view_display_text();
+        assert!(hex.contains("ff 00 41"));
+        assert!(hex.contains("|..A|"));
 
-        // Invalid base64 stays in edit mode with error
-        st.draft = "!!!not-base64!!!".to_string();
+        // Editing to non-base64 plain text is allowed (does NOT force base64 validation)
+        st.draft = "not-base64-plain-text!".to_string();
         let act = st.handle_key(
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-            ModalSub::Edit,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            ModalSub::View,
             true,
             20,
         );
-        assert_eq!(act, ValueModalAction::None);
-        assert!(st.validation_error.is_some());
+        assert_eq!(
+            act,
+            ValueModalAction::Commit {
+                entry_id: "bin1".to_string(),
+                value: "not-base64-plain-text!".to_string(),
+            }
+        );
 
-        // Valid base64 commits raw bytes
-        st.draft = STANDARD.encode(b"plain");
+        // Editing to valid base64 of binary bytes commits raw bytes
+        st.draft = STANDARD.encode([0xde_u8, 0xad, 0x00, 0xbe]);
         let act = st.handle_key(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             ModalSub::View,
@@ -760,7 +781,7 @@ mod tests {
             act,
             ValueModalAction::CommitBinary {
                 entry_id: "bin1".to_string(),
-                bytes: b"plain".to_vec(),
+                bytes: vec![0xde, 0xad, 0x00, 0xbe],
             }
         );
     }

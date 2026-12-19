@@ -4,7 +4,7 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MaskMode {
     /// Default: mask only sensitive keys (tokens, api_key, secrets), sensitive
-    /// JSON fields (e.g. `secret` in EscherKeyPools), and passwords in URLs.
+    /// JSON fields (e.g. `secret` in ESCHER_KEY_POOL), and passwords in URLs.
     #[default]
     Smart,
     /// Show all values in plaintext.
@@ -228,7 +228,7 @@ pub fn mask_value_for_display(key: &str, value: &str, mode: MaskMode) -> String 
             }
 
             // 1. If it's a JSON object/array, selectively mask sensitive fields
-            //    (e.g. `secret` in EscherKeyPools) and connection strings inside JSON.
+            //    (e.g. `secret` in ESCHER_KEY_POOL) and connection strings inside JSON.
             let trimmed = value.trim();
             if (trimmed.starts_with('{') || trimmed.starts_with('['))
                 && let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed)
@@ -271,10 +271,11 @@ mod tests {
     }
 
     #[test]
-    fn smart_masks_escher_key_pools_secret_field_only() {
-        let raw = r#"[{"keyId":"app_v1","secret":"super_secret_123","acceptOnly":0}]"#;
-        let out = mask_value_for_display("ESCHER_KEY_POOLS", raw, MaskMode::Smart);
-        assert!(out.contains("app_v1"));
+    fn smart_masks_escher_key_pool_secret_field_only() {
+        let raw =
+            r#"[{"keyId":"billing_storefront_v1","secret":"super_secret_123","acceptOnly":0}]"#;
+        let out = mask_value_for_display("ESCHER_KEY_POOL", raw, MaskMode::Smart);
+        assert!(out.contains("billing_storefront_v1"));
         assert!(out.contains("\"secret\":\"••••\""));
         assert!(!out.contains("super_secret_123"));
     }
