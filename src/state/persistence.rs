@@ -25,19 +25,19 @@ pub struct LastSelection {
     pub per_context: Option<BTreeMap<String, PerContextSelection>>,
 }
 
-fn state_file_path() -> PathBuf {
-    let base = match std::env::var("XDG_CONFIG_HOME") {
-        Ok(xdg) if !xdg.trim().is_empty() => PathBuf::from(xdg),
-        _ => dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".config"),
-    };
-    base.join("k8shh").join("last-selection.json")
+fn state_file_path() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let p = PathBuf::from(xdg.trim());
+        if p.is_absolute() {
+            return Some(p.join("k8shh").join("last-selection.json"));
+        }
+    }
+    dirs::home_dir().map(|h| h.join(".config").join("k8shh").join("last-selection.json"))
 }
 
 /// Read the remembered selection, or `None` if absent/unreadable.
 pub fn load_last_selection() -> Option<LastSelection> {
-    load_last_selection_from(&state_file_path())
+    load_last_selection_from(&state_file_path()?)
 }
 
 fn load_last_selection_from(path: &PathBuf) -> Option<LastSelection> {
@@ -47,13 +47,12 @@ fn load_last_selection_from(path: &PathBuf) -> Option<LastSelection> {
 
 /// Persist the selection. Also updates the per-context map.
 pub fn save_last_selection(selection: &LastSelection) {
-    save_last_selection_to(&state_file_path(), selection);
+    if let Some(path) = state_file_path() {
+        save_last_selection_to(&path, selection);
+    }
 }
 
 fn save_last_selection_to(path: &PathBuf, selection: &LastSelection) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let existing = load_last_selection_from(path).unwrap_or_default();
     let mut per_context = existing.per_context.unwrap_or_default();
     if let (Some(ctx), Some(ns), Some(sec)) =
@@ -78,13 +77,13 @@ fn save_last_selection_to(path: &PathBuf, selection: &LastSelection) {
     };
     if let Ok(mut json) = serde_json::to_string_pretty(&merged) {
         json.push('\n');
-        let _ = fs::write(path, json);
+        let _ = super::config::write_private_atomic(path, &json);
     }
 }
 
 /// Return the remembered namespace+secret for a specific context, or `None`.
 pub fn get_per_context_selection(context: &str) -> Option<PerContextSelection> {
-    get_per_context_selection_from(&state_file_path(), context)
+    get_per_context_selection_from(&state_file_path()?, context)
 }
 
 fn get_per_context_selection_from(path: &PathBuf, context: &str) -> Option<PerContextSelection> {

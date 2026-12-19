@@ -14,7 +14,7 @@ use crate::k8s::types::{BackupScope, BackupSnapshot, Entry, EntryChange};
 use crate::theme::Theme;
 use crate::util::json::{is_json, pretty};
 use crate::util::json_highlight::highlight_json_line;
-use crate::util::text::truncate_display;
+use crate::util::text::{sanitize_single_line, truncate_display};
 
 use super::filter_bar::{FilterBarProps, render_filter_bar};
 use super::text_field::{TextFieldAction, TextFieldState};
@@ -36,13 +36,15 @@ pub enum RightViewMode {
     All,
 }
 
+pub type RestoredKeyVal = (String, bool, Option<Vec<u8>>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackupModalAction {
     None,
     Close,
     RestoreKey {
         key: String,
-        value: Option<(String, bool)>,
+        value: Option<RestoredKeyVal>,
     },
     RestoreSnapshot {
         snapshot_index: usize,
@@ -309,8 +311,9 @@ impl BackupModalState {
     fn selected_overall_restore_key(
         &self,
         current_entries: &[Entry],
-    ) -> Option<(String, Option<(String, bool)>)> {
+    ) -> Option<(String, Option<RestoredKeyVal>)> {
         let snap_idx = self.selected_snapshot_index(current_entries)?;
+        let snap = self.snapshots.get(snap_idx)?;
         match self.right_mode {
             RightViewMode::DiffPrev | RightViewMode::DiffCurrent => {
                 let diff = self.filtered_diff_for_snapshot(snap_idx, current_entries);
@@ -320,20 +323,38 @@ impl BackupModalState {
                         key,
                         new_value,
                         binary,
-                    } => Some((key.clone(), Some((new_value.clone(), *binary)))),
+                    } => {
+                        let raw = snap
+                            .entries
+                            .iter()
+                            .find(|e| e.key == *key)
+                            .and_then(|e| e.raw_bytes.clone());
+                        Some((key.clone(), Some((new_value.clone(), *binary, raw))))
+                    }
                     EntryChange::Changed { key, new_value, .. } => {
-                        Some((key.clone(), Some((new_value.clone(), false))))
+                        let snap_entry = snap.entries.iter().find(|e| e.key == *key);
+                        let (bin, raw) = snap_entry
+                            .map(|e| (e.binary, e.raw_bytes.clone()))
+                            .unwrap_or((false, None));
+                        Some((key.clone(), Some((new_value.clone(), bin, raw))))
                     }
                     EntryChange::Removed { key } => Some((key.clone(), None)),
                     EntryChange::Renamed { key, new_value, .. } => {
-                        Some((key.clone(), Some((new_value.clone(), false))))
+                        let snap_entry = snap.entries.iter().find(|e| e.key == *key);
+                        let (bin, raw) = snap_entry
+                            .map(|e| (e.binary, e.raw_bytes.clone()))
+                            .unwrap_or((false, None));
+                        Some((key.clone(), Some((new_value.clone(), bin, raw))))
                     }
                 }
             }
             RightViewMode::All => {
                 let entries = self.filtered_entries_for_snapshot(snap_idx);
                 let entry = entries.get(self.right_index)?;
-                Some((entry.key.clone(), Some((entry.value.clone(), entry.binary))))
+                Some((
+                    entry.key.clone(),
+                    Some((entry.value.clone(), entry.binary, entry.raw_bytes.clone())),
+                ))
             }
         }
     }
@@ -433,7 +454,7 @@ impl BackupModalState {
                 }
             }
             KeyCode::Char('y') => {
-                if let Some((_, Some((val, false)))) =
+                if let Some((_, Some((val, false, _)))) =
                     self.selected_overall_restore_key(current_entries)
                 {
                     BackupModalAction::Copy(val)
@@ -476,7 +497,10 @@ impl BackupModalState {
                 if let Some(pt) = self.selected_key_point() {
                     return BackupModalAction::RestoreKey {
                         key: key_name,
-                        value: pt.value.clone().map(|v| (v, pt.binary)),
+                        value: pt
+                            .value
+                            .clone()
+                            .map(|v| (v, pt.binary, pt.raw_bytes.clone())),
                     };
                 }
                 return BackupModalAction::None;
@@ -525,7 +549,10 @@ impl BackupModalState {
                         if let Some(pt) = self.selected_key_point() {
                             return BackupModalAction::RestoreKey {
                                 key: key_name,
-                                value: pt.value.clone().map(|v| (v, pt.binary)),
+                                value: pt
+                                    .value
+                                    .clone()
+                                    .map(|v| (v, pt.binary, pt.raw_bytes.clone())),
                             };
                         }
                     }
@@ -660,7 +687,7 @@ impl BackupModalState {
                         }
                     }
                     KeyCode::Char('y') => {
-                        if let Some((_, Some((val, false)))) =
+                        if let Some((_, Some((val, false, _)))) =
                             self.selected_overall_restore_key(current_entries)
                         {
                             return BackupModalAction::Copy(val);
@@ -675,8 +702,7 @@ impl BackupModalState {
 }
 
 fn shorten(s: &str, max_cells: usize) -> String {
-    let one_line = s.replace('\n', "↵");
-    truncate_display(&one_line, max_cells.max(4))
+    truncate_display(&sanitize_single_line(s), max_cells.max(4))
 }
 
 fn format_value_lines(val: &str, theme: &Theme) -> Vec<Line<'static>> {
@@ -686,7 +712,9 @@ fn format_value_lines(val: &str, theme: &Theme) -> Vec<Line<'static>> {
             .map(|l| highlight_json_line(l, theme))
             .collect()
     } else {
-        val.lines().map(|l| Line::from(l.to_string())).collect()
+        val.lines()
+            .map(|l| Line::from(sanitize_single_line(l)))
+            .collect()
     }
 }
 
@@ -1374,8 +1402,8 @@ fn render_overall_detail(
     ]));
 
     match &backup_val {
-        Some((val, true)) => lines.push(Line::from(Span::styled(val.clone(), dim))),
-        Some((val, false)) => lines.extend(format_value_lines(val, theme)),
+        Some((val, true, _)) => lines.push(Line::from(Span::styled(val.clone(), dim))),
+        Some((val, false, _)) => lines.extend(format_value_lines(val, theme)),
         None => lines.push(Line::from(Span::styled(
             "<removed in this backup>",
             Style::default().fg(theme.error),
@@ -1461,6 +1489,7 @@ mod tests {
                 value: "99".to_string(),
                 original_key: Some("A".to_string()),
                 binary: false,
+                raw_bytes: None,
             },
             Entry {
                 id: "2".to_string(),
@@ -1468,6 +1497,7 @@ mod tests {
                 value: "2".to_string(),
                 original_key: Some("B".to_string()),
                 binary: false,
+                raw_bytes: None,
             },
         ]
     }
@@ -1486,7 +1516,7 @@ mod tests {
             action,
             BackupModalAction::RestoreKey {
                 key: "A".to_string(),
-                value: Some(("1".to_string(), false)),
+                value: Some(("1".to_string(), false, None)),
             }
         );
 
@@ -1520,7 +1550,7 @@ mod tests {
             action,
             BackupModalAction::RestoreKey {
                 key: "A".to_string(),
-                value: Some(("10".to_string(), false)),
+                value: Some(("10".to_string(), false, None)),
             }
         );
 

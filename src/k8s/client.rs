@@ -108,7 +108,8 @@ impl K8sClient {
         }
     }
 
-    /// Switch context and rebuild the API client so the new credentials/server take effect.
+    /// Switch context and rebuild the API client transactionally so a failed
+    /// switch never leaves `current_context` or `client` in a half-mutated state.
     pub async fn set_context(&mut self, name: &str) -> anyhow::Result<()> {
         match &mut self.backend {
             Backend::Live {
@@ -116,18 +117,73 @@ impl K8sClient {
                 current_context,
                 client,
             } => {
-                *current_context = name.to_string();
-                *client = None;
                 let options = KubeConfigOptions {
                     context: Some(name.to_string()),
                     ..Default::default()
                 };
-                let client_config =
+                let mut client_config =
                     Config::from_custom_kubeconfig((**kubeconfig).clone(), &options).await?;
-                *client = Some(Client::try_from(client_config)?);
+                client_config.read_timeout = Some(std::time::Duration::from_secs(30));
+                let new_client = Client::try_from(client_config)?;
+                *current_context = name.to_string();
+                *client = Some(new_client);
                 Ok(())
             }
             Backend::Mock(m) => m.set_context(name),
+        }
+    }
+
+    /// Re-read kubeconfig from disk and rebuild the active context's client (used on auth retry).
+    pub async fn reload_current_context(&mut self) -> anyhow::Result<()> {
+        let ctx_name = match &mut self.backend {
+            Backend::Live {
+                kubeconfig,
+                current_context,
+                ..
+            } => {
+                if let Ok(fresh) = Kubeconfig::read() {
+                    **kubeconfig = fresh;
+                }
+                current_context.clone()
+            }
+            Backend::Mock(_) => return Ok(()),
+        };
+        if !ctx_name.is_empty() {
+            self.set_context(&ctx_name).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the active context's kubeconfig uses a `gcloud` / `gke-gcloud-auth-plugin` exec plugin.
+    pub fn uses_gcloud_auth(&self) -> bool {
+        match &self.backend {
+            Backend::Live {
+                kubeconfig,
+                current_context,
+                ..
+            } => {
+                let Some(user_name) = kubeconfig
+                    .contexts
+                    .iter()
+                    .find(|c| c.name == *current_context)
+                    .and_then(|c| c.context.as_ref())
+                    .and_then(|ctx| ctx.user.as_deref())
+                else {
+                    return false;
+                };
+                kubeconfig
+                    .auth_infos
+                    .iter()
+                    .find(|a| a.name == user_name)
+                    .and_then(|a| a.auth_info.as_ref())
+                    .and_then(|info| info.exec.as_ref())
+                    .and_then(|exec| exec.command.as_deref())
+                    .is_some_and(|cmd| {
+                        let lower = cmd.to_lowercase();
+                        lower.contains("gcloud")
+                    })
+            }
+            Backend::Mock(_) => false,
         }
     }
 
@@ -166,7 +222,9 @@ impl K8sClient {
             return m.list_secrets(namespace, |name| is_secret_hidden(name, &self.config));
         }
         let api: Api<Secret> = Api::namespaced(self.require_live_client()?, namespace);
-        let list = api.list(&ListParams::default()).await?;
+        let list = api
+            .list(&ListParams::default().fields("type=Opaque"))
+            .await?;
         let mut refs: Vec<SecretRef> = list
             .items
             .into_iter()
@@ -220,6 +278,9 @@ impl K8sClient {
             return m.read_secret_backups(namespace, secret_name);
         }
         let backup_name = format!("{secret_name}-backup");
+        if backup_name.len() > 253 {
+            return Ok(None);
+        }
         let api: Api<Secret> = Api::namespaced(self.require_live_client()?, namespace);
         let secret = match api.get(&backup_name).await {
             Ok(s) => s,
@@ -391,28 +452,46 @@ pub fn deployment_uses_secret(dep: &Deployment, secret: &str) -> bool {
     false
 }
 
-/// Whether an error is an authentication failure (expired gcloud token, 401, etc.).
+/// Whether an error is an authentication failure (HTTP 401 or kube auth/exec plugin error).
 pub fn is_auth_error(err: &anyhow::Error) -> bool {
     if let Some(kube_err) = err.downcast_ref::<kube::Error>() {
+        return match kube_err {
+            kube::Error::Api(status) => status.code == 401,
+            kube::Error::Auth(_) => true,
+            _ => false,
+        };
+    }
+    let msg = format!("{err:#}").to_lowercase();
+    msg.contains("exec plugin") || msg.contains("gke-gcloud-auth-plugin")
+}
+
+/// Redact `user:password@` credentials from any URL embedded in an error string.
+fn redact_url_credentials(s: &str) -> String {
+    crate::util::mask::mask_connection_string(s).unwrap_or_else(|| s.to_string())
+}
+
+/// Extract a human-friendly, sanitized message from a kube/client error.
+/// Redacts proxy credentials and suppresses raw exec-plugin stdout/stderr.
+pub fn describe_error(err: &anyhow::Error) -> String {
+    if let Some(kube_err) = err.downcast_ref::<kube::Error>() {
         match kube_err {
-            kube::Error::Api(status) if status.code == 401 => return true,
-            kube::Error::Auth(_) => return true,
+            kube::Error::Api(status) if status.code == 409 => {
+                return "Conflict (409): secret was modified in the cluster since it was loaded — press r to reload."
+                    .to_string();
+            }
+            kube::Error::Api(status) => {
+                return crate::util::text::sanitize_single_line(&redact_url_credentials(
+                    &status.message,
+                ));
+            }
+            kube::Error::Auth(_) => {
+                return "Authentication failed (token expired or exec credential plugin error)."
+                    .to_string();
+            }
             _ => {}
         }
     }
-    let msg = format!("{err:#}").to_lowercase();
-    msg.contains("unauthorized")
-        || msg.contains("exec plugin")
-        || msg.contains("gcloud")
-        || msg.contains("authentication")
-}
-
-/// Extract a human-friendly message from a kube/client error.
-pub fn describe_error(err: &anyhow::Error) -> String {
-    if let Some(kube::Error::Api(status)) = err.downcast_ref::<kube::Error>() {
-        return status.message.clone();
-    }
-    format!("{err:#}")
+    crate::util::text::sanitize_single_line(&redact_url_credentials(&format!("{err:#}")))
 }
 
 #[cfg(test)]

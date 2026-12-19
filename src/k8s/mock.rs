@@ -504,9 +504,7 @@ mod tests {
         assert!(secrets.iter().any(|s| s.name == "storefront"));
         assert!(secrets.iter().all(|s| !s.name.ends_with("-backup")));
 
-        let loaded = mock
-            .read_secret("storefront", "storefront")
-            .unwrap();
+        let loaded = mock.read_secret("storefront", "storefront").unwrap();
         assert!(loaded.entries.iter().any(|e| e.key == "FEATURE_FLAGS"));
         assert!(
             loaded
@@ -536,15 +534,14 @@ mod tests {
         let mut upserts = BTreeMap::new();
         upserts.insert("LOG_LEVEL".to_string(), "error".to_string());
         let patch = MergePatchBody {
+            metadata: None,
             string_data: Some(upserts),
             data: None,
         };
         mock.patch_secret("storefront", "storefront", &patch)
             .unwrap();
 
-        let loaded = mock
-            .read_secret("storefront", "storefront")
-            .unwrap();
+        let loaded = mock.read_secret("storefront", "storefront").unwrap();
         assert_eq!(
             loaded
                 .entries

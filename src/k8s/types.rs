@@ -14,8 +14,12 @@ pub struct Entry {
     pub value: String,
     /// The key as loaded from the cluster, or `None` if this entry was newly added.
     pub original_key: Option<String>,
-    /// True when the stored value is not valid UTF-8 — shown read-only to avoid corruption.
+    /// True when the stored value is not valid UTF-8 (or contains a NUL byte).
     pub binary: bool,
+    /// Original raw bytes for binary entries, enabling hex/base64 viewing, editing,
+    /// and lossless merge-patch restoration/renaming. `None` for UTF-8 text entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_bytes: Option<Vec<u8>>,
 }
 
 /// Lightweight reference to a Secret in the selected namespace.
@@ -69,14 +73,24 @@ pub enum EntryChange {
     },
 }
 
+/// Optimistic concurrency metadata included in merge patches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchMetadata {
+    pub resource_version: String,
+}
+
 /// Body for a JSON merge patch against a Secret.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergePatchBody {
-    /// Upserts: server base64-encodes these (added / renamed / changed keys).
+    /// Optimistic concurrency precondition (`metadata.resourceVersion`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<PatchMetadata>,
+    /// Upserts: server base64-encodes these (added / renamed / changed text keys).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub string_data: Option<BTreeMap<String, String>>,
-    /// Deletions: `None` serializes as `null` to remove the key (removed / old-name-of-renamed keys).
+    /// Base64 upserts (for binary keys) and deletions (`None` serializes as `null`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<BTreeMap<String, Option<String>>>,
 }

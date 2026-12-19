@@ -177,14 +177,21 @@ pub fn render_select_list(frame: &mut Frame, area: Rect, state: &SelectListState
             let idx = start + i;
             let selected = idx == safe_index;
             let is_current = state.current_value.as_deref() == Some(it.value.as_str());
-            let mut text = format!("{}{}", if selected { "› " } else { "  " }, it.label);
+            let mut text = format!(
+                "{}{}",
+                if selected { "› " } else { "  " },
+                crate::util::text::sanitize_single_line(&it.label)
+            );
             if is_current {
                 text.push_str(" (current)");
             }
             if let Some(hint) = &it.hint
                 && !hint.is_empty()
             {
-                text.push_str(&format!("  {hint}"));
+                text.push_str(&format!(
+                    "  {}",
+                    crate::util::text::sanitize_single_line(hint)
+                ));
             }
             let style = if selected {
                 Style::default().fg(theme.on).bg(theme.accent)

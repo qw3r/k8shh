@@ -7,6 +7,8 @@ use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarStat
 use crate::k8s::types::Entry;
 use crate::theme::Theme;
 use crate::util::json::{is_json, pretty};
+use crate::util::mask::{MaskMode, mask_value_for_display};
+use crate::util::text::sanitize_single_line;
 
 use super::titled_box::render_titled_box;
 
@@ -23,7 +25,7 @@ pub fn diff_lines(old_lines: &[String], new_lines: &[String]) -> Vec<DiffLine> {
     let m = new_lines.len();
 
     // Guard against huge inputs (fall back to removed-then-added).
-    if n.saturating_mul(m) > 250_000 {
+    if n > 2_000 || m > 2_000 || n.saturating_mul(m) > 250_000 {
         let mut out = Vec::with_capacity(n + m);
         for l in old_lines {
             out.push(DiffLine::Removed(l.clone()));
@@ -34,14 +36,15 @@ pub fn diff_lines(old_lines: &[String], new_lines: &[String]) -> Vec<DiffLine> {
         return out;
     }
 
-    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    let cols = m + 1;
+    let mut dp = vec![0usize; (n + 1) * cols];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            if old_lines[i] == new_lines[j] {
-                dp[i][j] = dp[i + 1][j + 1] + 1;
+            dp[i * cols + j] = if old_lines[i] == new_lines[j] {
+                dp[(i + 1) * cols + (j + 1)] + 1
             } else {
-                dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
-            }
+                dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+            };
         }
     }
 
@@ -52,7 +55,7 @@ pub fn diff_lines(old_lines: &[String], new_lines: &[String]) -> Vec<DiffLine> {
             out.push(DiffLine::Same(old_lines[i].clone()));
             i += 1;
             j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
             out.push(DiffLine::Removed(old_lines[i].clone()));
             i += 1;
         } else {
@@ -86,13 +89,14 @@ pub fn render_key_diff_modal(
     area: Rect,
     entry: &Entry,
     original: Option<&Entry>,
+    mask_mode: MaskMode,
     scroll: &mut usize,
     theme: &Theme,
 ) {
     let key_display = if entry.key.trim().is_empty() {
-        "(unnamed)"
+        "(unnamed)".to_string()
     } else {
-        entry.key.as_str()
+        sanitize_single_line(&entry.key)
     };
     let title = format!("Diff · {key_display}");
     let badge = match original {
@@ -128,35 +132,62 @@ pub fn render_key_diff_modal(
     {
         lines.push(Line::from(vec![
             Span::styled("Key: ", dim),
-            Span::styled(orig.key.clone(), Style::default().fg(theme.error)),
+            Span::styled(
+                sanitize_single_line(&orig.key),
+                Style::default().fg(theme.error),
+            ),
             Span::styled(" → ", dim),
-            Span::styled(entry.key.clone(), Style::default().fg(theme.success)),
+            Span::styled(
+                sanitize_single_line(&entry.key),
+                Style::default().fg(theme.success),
+            ),
         ]));
         lines.push(Line::default());
     }
 
-    let old_lines = original
-        .map(|o| format_for_diff(&o.value))
-        .unwrap_or_default();
-    let new_lines = format_for_diff(&entry.value);
+    let old_val = original.map(|o| {
+        if o.binary {
+            o.value.clone()
+        } else {
+            mask_value_for_display(&o.key, &o.value, mask_mode)
+        }
+    });
+    let new_val = if entry.binary {
+        entry.value.clone()
+    } else {
+        mask_value_for_display(&entry.key, &entry.value, mask_mode)
+    };
+
+    let old_lines = old_val.as_deref().map(format_for_diff).unwrap_or_default();
+    let new_lines = format_for_diff(&new_val);
 
     if old_lines == new_lines {
-        lines.push(Line::from(Span::styled("Value unchanged.", dim)));
+        if original.is_some_and(|o| o.value != entry.value || o.raw_bytes != entry.raw_bytes) {
+            lines.push(Line::from(Span::styled(
+                "Value changed (masked — press Alt+h / ⌥h to reveal).",
+                dim,
+            )));
+        } else {
+            lines.push(Line::from(Span::styled("Value unchanged.", dim)));
+        }
     } else {
         for dl in diff_lines(&old_lines, &new_lines) {
             match dl {
                 DiffLine::Same(l) => {
-                    lines.push(Line::from(Span::styled(format!("  {l}"), dim)));
+                    lines.push(Line::from(Span::styled(
+                        format!("  {}", sanitize_single_line(&l)),
+                        dim,
+                    )));
                 }
                 DiffLine::Removed(l) => {
                     lines.push(Line::from(Span::styled(
-                        format!("- {l}"),
+                        format!("- {}", sanitize_single_line(&l)),
                         Style::default().fg(theme.error),
                     )));
                 }
                 DiffLine::Added(l) => {
                     lines.push(Line::from(Span::styled(
-                        format!("+ {l}"),
+                        format!("+ {}", sanitize_single_line(&l)),
                         Style::default().fg(theme.success),
                     )));
                 }

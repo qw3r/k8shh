@@ -1,4 +1,4 @@
-use crate::k8s::secrets::{blank_entry, clone_entries, new_entry_id};
+use crate::k8s::secrets::{blank_entry, clone_entries, decode_secret_bytes, new_entry_id};
 use crate::k8s::types::{BackupScope, ContextInfo, Entry, LoadedSecret, SecretRef};
 use crate::util::mask::MaskMode;
 use crate::util::undo::UndoStack;
@@ -239,6 +239,10 @@ pub enum Action {
         entry_id: String,
         value: String,
     },
+    CommitBinary {
+        entry_id: String,
+        bytes: Vec<u8>,
+    },
     OpenValueModal {
         entry_id: String,
         sub: ModalSub,
@@ -271,7 +275,7 @@ pub enum Action {
     },
     RestoreBackupKey {
         key: String,
-        value: Option<(String, bool)>,
+        value: Option<(String, bool, Option<Vec<u8>>)>,
     },
 }
 
@@ -411,10 +415,27 @@ pub fn reduce(state: &mut AppState, action: Action) {
         }
         Action::CommitValue { entry_id, value } => {
             if let Some(pos) = state.entries.iter().position(|e| e.id == entry_id)
-                && state.entries[pos].value != value
+                && (state.entries[pos].binary || state.entries[pos].value != value)
             {
                 state.undo_stack.push(state.entries.clone());
                 state.entries[pos].value = value;
+                state.entries[pos].binary = false;
+                state.entries[pos].raw_bytes = None;
+            }
+            state.mode = Mode::Browse;
+        }
+        Action::CommitBinary { entry_id, bytes } => {
+            if let Some(pos) = state.entries.iter().position(|e| e.id == entry_id) {
+                let decoded = decode_secret_bytes(&bytes);
+                if state.entries[pos].binary != decoded.binary
+                    || state.entries[pos].value != decoded.value
+                    || state.entries[pos].raw_bytes != decoded.raw_bytes
+                {
+                    state.undo_stack.push(state.entries.clone());
+                    state.entries[pos].value = decoded.value;
+                    state.entries[pos].binary = decoded.binary;
+                    state.entries[pos].raw_bytes = decoded.raw_bytes;
+                }
             }
             state.mode = Mode::Browse;
         }
@@ -521,7 +542,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
             }
         }
         Action::AdjustNameColumn(delta) => {
-            state.name_column_offset += delta;
+            state.name_column_offset = state.name_column_offset.saturating_add(delta);
         }
         Action::CycleMaskMode => {
             state.mask_mode = state.mask_mode.next();
@@ -571,26 +592,33 @@ pub fn reduce(state: &mut AppState, action: Action) {
             });
         }
         Action::RestoreBackupKey { key, value } => match value {
-            Some((val, binary)) => {
+            Some((val, binary, raw_bytes)) => {
                 if let Some(pos) = state.entries.iter().position(|e| e.key == key) {
-                    if state.entries[pos].value != val || state.entries[pos].binary != binary {
+                    if state.entries[pos].value != val
+                        || state.entries[pos].binary != binary
+                        || state.entries[pos].raw_bytes != raw_bytes
+                    {
                         state.undo_stack.push(state.entries.clone());
                         state.entries[pos].value = val;
                         state.entries[pos].binary = binary;
+                        state.entries[pos].raw_bytes = raw_bytes;
                     }
                 } else {
                     state.undo_stack.push(state.entries.clone());
-                    let original_key = state
-                        .original
+                    let already_claimed = state
+                        .entries
                         .iter()
-                        .any(|o| o.key == key)
-                        .then(|| key.clone());
+                        .any(|e| e.original_key.as_deref() == Some(key.as_str()));
+                    let original_key = (!already_claimed
+                        && state.original.iter().any(|o| o.key == key))
+                    .then(|| key.clone());
                     state.entries.push(Entry {
                         id: new_entry_id(),
                         key: key.clone(),
                         value: val,
                         original_key,
                         binary,
+                        raw_bytes,
                     });
                     state.entries.sort_by(|a, b| a.key.cmp(&b.key));
                 }
@@ -600,10 +628,15 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 });
             }
             None => {
-                state.undo_stack.push(state.entries.clone());
-                state.entries.retain(|e| e.key != key);
-                let max_idx = state.entries.len().saturating_sub(1);
-                state.selected_index = state.selected_index.min(max_idx);
+                let before_len = state.entries.len();
+                if state.entries.iter().any(|e| e.key == key) {
+                    state.undo_stack.push(state.entries.clone());
+                    state.entries.retain(|e| e.key != key);
+                }
+                if state.entries.len() != before_len {
+                    let max_idx = state.entries.len().saturating_sub(1);
+                    state.selected_index = state.selected_index.min(max_idx);
+                }
                 state.status = Some(Status {
                     kind: StatusKind::Info,
                     text: format!("Staged removal of \"{key}\" from backup — press s to save."),
@@ -630,6 +663,7 @@ mod tests {
                     value: "1".to_string(),
                     original_key: Some("A".to_string()),
                     binary: false,
+                    raw_bytes: None,
                 },
                 Entry {
                     id: "e2".to_string(),
@@ -637,6 +671,7 @@ mod tests {
                     value: "2".to_string(),
                     original_key: Some("B".to_string()),
                     binary: false,
+                    raw_bytes: None,
                 },
             ],
         }
@@ -790,7 +825,7 @@ mod tests {
             &mut state,
             Action::RestoreBackupKey {
                 key: "A".to_string(),
-                value: Some(("restored_1".to_string(), false)),
+                value: Some(("restored_1".to_string(), false, None)),
             },
         );
         assert_eq!(
@@ -805,7 +840,7 @@ mod tests {
             &mut state,
             Action::RestoreBackupKey {
                 key: "C".to_string(),
-                value: Some(("3".to_string(), false)),
+                value: Some(("3".to_string(), false, None)),
             },
         );
         let c_entry = state.entries.iter().find(|e| e.key == "C").unwrap();
@@ -832,6 +867,7 @@ mod tests {
                     value: "old_a".to_string(),
                     original_key: Some("A".to_string()),
                     binary: false,
+                    raw_bytes: None,
                 }],
             },
         );
