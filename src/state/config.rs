@@ -41,27 +41,95 @@ struct RawSecretsConfig {
     exclude_suffixes: Option<Vec<String>>,
 }
 
-fn config_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.trim().is_empty()
-    {
-        return PathBuf::from(xdg).join("k8shh");
+fn config_dir() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let p = PathBuf::from(xdg.trim());
+        if p.is_absolute() {
+            return Some(p.join("k8shh"));
+        }
     }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".config")
-        .join("k8shh")
+    dirs::home_dir().map(|h| h.join(".config").join("k8shh"))
 }
 
-fn config_path() -> PathBuf {
-    config_dir().join("config.toml")
+fn config_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("config.toml"))
+}
+
+/// Create `dir` with `0700` permissions on Unix and write `content` atomically to `path`
+/// with `0600` permissions, refusing to follow symlinks.
+pub(crate) fn write_private_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "refusing to write through symlink",
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut b = fs::DirBuilder::new();
+            b.recursive(true).mode(0o700);
+            b.create(parent)?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_name = format!(
+        ".{}.tmp.{pid}.{nanos}",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("k8shh")
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp_path)?;
+    if let Err(e) = file
+        .write_all(content.as_bytes())
+        .and_then(|_| file.flush())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Load config from `~/.config/k8shh/config.toml` (or `$XDG_CONFIG_HOME/k8shh/config.toml`).
 /// On first run (missing file) a commented default is written so it's discoverable.
 /// Any read/parse error falls back to built-in defaults.
 pub fn load_config() -> AppConfig {
-    load_config_from(&config_path())
+    match config_path() {
+        Some(path) => load_config_from(&path),
+        None => AppConfig {
+            exclude_suffixes: BUILTIN_EXCLUDE_SUFFIXES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            theme: None,
+            mask_values: false,
+        },
+    }
 }
 
 fn load_config_from(path: &PathBuf) -> AppConfig {
@@ -88,10 +156,7 @@ fn load_config_from(path: &PathBuf) -> AppConfig {
             }
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::write(path, DEFAULT_CONFIG_TOML);
+            let _ = write_private_atomic(path, DEFAULT_CONFIG_TOML);
         }
         Err(_) => {}
     }
@@ -125,7 +190,9 @@ pub fn is_secret_hidden(name: &str, config: &AppConfig) -> bool {
 
 /// Persist the theme name to `config.toml`, replacing or prepending the `theme` line.
 pub fn save_theme_name(name: &str) {
-    save_theme_name_to(&config_path(), name);
+    if let Some(path) = config_path() {
+        save_theme_name_to(&path, name);
+    }
 }
 
 fn is_theme_assignment_line(line: &str) -> bool {
@@ -141,12 +208,18 @@ fn save_theme_name_to(path: &PathBuf, name: &str) {
     let Ok(existing) = fs::read_to_string(path) else {
         return;
     };
-    let replacement = format!("theme = \"{name}\"");
+    let escaped = serde_json::to_string(name).unwrap_or_else(|_| "\"default\"".to_string());
+    let replacement = format!("theme = {escaped}");
     let mut replaced = false;
+    let mut in_table = false;
     let mut lines: Vec<String> = existing
         .split('\n')
         .map(|line| {
-            if !replaced && is_theme_assignment_line(line) {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && !trimmed.starts_with("[[") {
+                in_table = true;
+            }
+            if !in_table && !replaced && is_theme_assignment_line(line) {
                 replaced = true;
                 replacement.clone()
             } else {
@@ -163,7 +236,7 @@ fn save_theme_name_to(path: &PathBuf, name: &str) {
         lines.join("\n")
     };
 
-    let _ = fs::write(path, updated);
+    let _ = write_private_atomic(path, &updated);
 }
 
 #[cfg(test)]

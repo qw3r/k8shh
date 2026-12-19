@@ -3,13 +3,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, Local, Utc};
 use serde::Deserialize;
 
-use super::secrets::{entries_from_data, new_entry_id};
+use super::secrets::{decode_secret_value, new_entry_id};
 use super::types::{BackupSnapshot, Entry, EntryChange};
+
+/// Defensive caps for untrusted `<secret>-backup` JSON payloads.
+const MAX_BACKUP_JSON_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BACKUP_SNAPSHOTS: usize = 500;
 
 #[derive(Debug, Deserialize)]
 struct RawBackupItem {
     #[serde(default)]
-    data: Option<BTreeMap<String, String>>,
+    data: Option<BTreeMap<String, serde_json::Value>>,
     #[serde(rename = "backupTime", default)]
     backup_time: serde_json::Value,
 }
@@ -32,6 +36,7 @@ pub struct KeyBackupPoint {
     /// Value at this snapshot, or `None` if removed at this snapshot.
     pub value: Option<String>,
     pub binary: bool,
+    pub raw_bytes: Option<Vec<u8>>,
 }
 
 fn parse_backup_time(val: &serde_json::Value) -> (String, i64) {
@@ -53,20 +58,28 @@ fn parse_backup_time(val: &serde_json::Value) -> (String, i64) {
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 format_epoch(i)
-            } else if let Some(f) = n.as_f64() {
+            } else if let Some(f) = n.as_f64()
+                && f.is_finite()
+                && f >= (i64::MIN as f64)
+                && f <= (i64::MAX as f64)
+            {
                 format_epoch(f as i64)
             } else {
                 (n.to_string(), 0)
             }
         }
         serde_json::Value::Null => ("unknown".to_string(), 0),
-        other => (other.to_string(), 0),
+        other => (
+            crate::util::text::truncate_display(&other.to_string(), 64),
+            0,
+        ),
     }
 }
 
 fn format_epoch(raw: i64) -> (String, i64) {
     // Heuristic: values >= 1e12 are epoch milliseconds, otherwise epoch seconds.
-    let (millis, dt_opt) = if raw.abs() >= 1_000_000_000_000 {
+    // Use unsigned_abs() to avoid i64::MIN overflow panic.
+    let (millis, dt_opt) = if raw.unsigned_abs() >= 1_000_000_000_000 {
         (raw, DateTime::<Utc>::from_timestamp_millis(raw))
     } else {
         (
@@ -83,17 +96,69 @@ fn format_epoch(raw: i64) -> (String, i64) {
     }
 }
 
+fn entries_from_backup_map(data: &BTreeMap<String, serde_json::Value>) -> Vec<Entry> {
+    let mut keys: Vec<&String> = data.keys().collect();
+    keys.sort();
+    keys.into_iter()
+        .map(|key| {
+            let decoded = match &data[key] {
+                serde_json::Value::String(s) => decode_secret_value(s),
+                serde_json::Value::Number(n) => super::secrets::DecodedValue {
+                    value: n.to_string(),
+                    binary: false,
+                    raw_bytes: None,
+                },
+                serde_json::Value::Bool(b) => super::secrets::DecodedValue {
+                    value: b.to_string(),
+                    binary: false,
+                    raw_bytes: None,
+                },
+                serde_json::Value::Null => super::secrets::DecodedValue {
+                    value: String::new(),
+                    binary: false,
+                    raw_bytes: None,
+                },
+                other => super::secrets::DecodedValue {
+                    value: other.to_string(),
+                    binary: false,
+                    raw_bytes: None,
+                },
+            };
+            Entry {
+                id: new_entry_id(),
+                key: key.clone(),
+                value: decoded.value,
+                original_key: Some(key.clone()),
+                binary: decoded.binary,
+                raw_bytes: decoded.raw_bytes,
+            }
+        })
+        .collect()
+}
+
 /// Parse `<secret>-backup`'s `BACKUP` JSON array into newest-first `BackupSnapshot`s.
-/// Every value in `item.data` is decoded from base64 (matching Kubernetes `Secret.data`).
+/// Every string value in `item.data` is decoded from base64 (matching Kubernetes `Secret.data`),
+/// while raw JSON numbers/booleans are preserved as UTF-8 text.
 pub fn parse_backup_json(json_bytes: &[u8]) -> anyhow::Result<Vec<BackupSnapshot>> {
-    let raw_items: Vec<RawBackupItem> = serde_json::from_slice(json_bytes)?;
+    if json_bytes.len() > MAX_BACKUP_JSON_BYTES {
+        anyhow::bail!(
+            "backup payload too large ({} bytes, max {} bytes)",
+            json_bytes.len(),
+            MAX_BACKUP_JSON_BYTES
+        );
+    }
+    let mut raw_items: Vec<RawBackupItem> = serde_json::from_slice(json_bytes)?;
+    if raw_items.len() > MAX_BACKUP_SNAPSHOTS {
+        let drop_count = raw_items.len() - MAX_BACKUP_SNAPSHOTS;
+        raw_items.drain(0..drop_count);
+    }
     let mut indexed: Vec<(usize, BackupSnapshot)> = raw_items
         .into_iter()
         .enumerate()
         .map(|(idx, item)| {
             let (backup_time, sort_ts) = parse_backup_time(&item.backup_time);
             let data = item.data.unwrap_or_default();
-            let entries = entries_from_data(&data);
+            let entries = entries_from_backup_map(&data);
             (
                 idx,
                 BackupSnapshot {
@@ -117,7 +182,7 @@ pub fn parse_backup_json(json_bytes: &[u8]) -> anyhow::Result<Vec<BackupSnapshot
 /// modified, or removed) chronologically, returned newest-first.
 pub fn filter_snapshots_for_key(snapshots: &[BackupSnapshot], key: &str) -> Vec<KeyBackupPoint> {
     let mut points = Vec::new();
-    let mut prev: Option<(String, bool)> = None;
+    let mut prev: Option<(String, bool, Option<Vec<u8>>)> = None;
 
     // Walk oldest -> newest (reverse of newest-first `snapshots`).
     for (idx, snap) in snapshots.iter().enumerate().rev() {
@@ -125,17 +190,18 @@ pub fn filter_snapshots_for_key(snapshots: &[BackupSnapshot], key: &str) -> Vec<
             .entries
             .iter()
             .find(|e| e.key == key)
-            .map(|e| (e.value.clone(), e.binary));
+            .map(|e| (e.value.clone(), e.binary, e.raw_bytes.clone()));
 
         match (&prev, &cur) {
             (None, None) => {}
-            (None, Some((val, bin))) => {
+            (None, Some((val, bin, raw))) => {
                 points.push(KeyBackupPoint {
                     snapshot_index: idx,
                     backup_time: snap.backup_time.clone(),
                     kind: KeyChangeKind::Added,
                     value: Some(val.clone()),
                     binary: *bin,
+                    raw_bytes: raw.clone(),
                 });
             }
             (Some(_), None) => {
@@ -145,10 +211,11 @@ pub fn filter_snapshots_for_key(snapshots: &[BackupSnapshot], key: &str) -> Vec<
                     kind: KeyChangeKind::Removed,
                     value: None,
                     binary: false,
+                    raw_bytes: None,
                 });
             }
-            (Some((old_val, old_bin)), Some((new_val, new_bin)))
-                if old_val != new_val || old_bin != new_bin =>
+            (Some((old_val, old_bin, old_raw)), Some((new_val, new_bin, new_raw)))
+                if old_val != new_val || old_bin != new_bin || old_raw != new_raw =>
             {
                 points.push(KeyBackupPoint {
                     snapshot_index: idx,
@@ -156,6 +223,7 @@ pub fn filter_snapshots_for_key(snapshots: &[BackupSnapshot], key: &str) -> Vec<
                     kind: KeyChangeKind::Modified,
                     value: Some(new_val.clone()),
                     binary: *new_bin,
+                    raw_bytes: new_raw.clone(),
                 });
             }
             (Some(_), Some(_)) => {}
@@ -187,6 +255,7 @@ pub fn materialize_snapshot_entries(snapshot: &BackupSnapshot, original: &[Entry
                 None
             },
             binary: e.binary,
+            raw_bytes: e.raw_bytes.clone(),
         })
         .collect()
 }
@@ -225,7 +294,11 @@ pub fn compute_backup_diff(
             (Some(c), None) => {
                 changes.push(EntryChange::Removed { key: c.key.clone() });
             }
-            (Some(c), Some(s)) if !s.binary && c.value != s.value => {
+            (Some(c), Some(s))
+                if c.binary != s.binary
+                    || (s.binary && c.raw_bytes != s.raw_bytes)
+                    || (!s.binary && c.value != s.value) =>
+            {
                 changes.push(EntryChange::Changed {
                     key: s.key.clone(),
                     old_value: c.value.clone(),
@@ -244,7 +317,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
 
     use super::*;
-    use crate::k8s::secrets::build_merge_patch;
+    use crate::k8s::secrets::{build_merge_patch, entries_from_data};
 
     fn b64(s: &str) -> String {
         STANDARD.encode(s.as_bytes())
@@ -356,5 +429,31 @@ mod tests {
             &diff[2],
             EntryChange::Added { key, new_value, .. } if key == "D" && new_value == "4"
         ));
+    }
+
+    #[test]
+    fn parse_backup_json_handles_i64_min_and_numeric_values() {
+        let json = serde_json::json!([
+            {
+                "backupTime": -9223372036854775808_i64,
+                "data": {
+                    "PORT": 8080,
+                    "UNPADDED_NUM": "12345",
+                    "FLAG": true
+                }
+            }
+        ]);
+        let snaps = parse_backup_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_eq!(snaps.len(), 1);
+        let port = snaps[0].entries.iter().find(|e| e.key == "PORT").unwrap();
+        assert!(!port.binary);
+        assert_eq!(port.value, "8080");
+        let unpadded = snaps[0]
+            .entries
+            .iter()
+            .find(|e| e.key == "UNPADDED_NUM")
+            .unwrap();
+        assert!(!unpadded.binary);
+        assert_eq!(unpadded.value, "12345");
     }
 }

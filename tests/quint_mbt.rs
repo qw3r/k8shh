@@ -181,6 +181,11 @@ impl MbtDriver {
                         Some(orig.to_string())
                     },
                     binary: e["binary"].as_bool().unwrap(),
+                    raw_bytes: if e["binary"].as_bool().unwrap() {
+                        Some(b"<bin>".to_vec())
+                    } else {
+                        None
+                    },
                 }
             })
             .collect();
@@ -395,7 +400,7 @@ impl MbtDriver {
                     &mut self.state,
                     Action::RestoreBackupKey {
                         key: "API_KEY".to_string(),
-                        value: restored_val.map(|v| (v, false)),
+                        value: restored_val.map(|v| (v, false, None)),
                     },
                 );
             }

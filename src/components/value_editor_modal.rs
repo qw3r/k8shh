@@ -1,3 +1,5 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -10,6 +12,8 @@ use crate::state::store::ModalSub;
 use crate::theme::Theme;
 use crate::util::json::{is_json, minify, pretty};
 use crate::util::json_highlight::highlight_json_line;
+use crate::util::mask::MaskMode;
+use crate::util::text::sanitize_single_line;
 use crate::util::undo::UndoStack;
 
 use super::multiline_editor::{
@@ -22,6 +26,7 @@ pub enum ValueModalAction {
     None,
     SetSub(ModalSub),
     Commit { entry_id: String, value: String },
+    CommitBinary { entry_id: String, bytes: Vec<u8> },
     Copy(String),
     Cancel,
 }
@@ -34,6 +39,8 @@ pub struct ValueModalState {
     pub draft: String,
     pub cursor: usize,
     pub scroll: usize,
+    pub is_binary: bool,
+    pub binary_hex_view: bool,
     pub opened_as_json: bool,
     pub formatted: bool,
     /// True when the modal was opened in View mode (so `Esc` from Edit returns
@@ -44,6 +51,49 @@ pub struct ValueModalState {
     undo_stack: UndoStack<(String, usize)>,
 }
 
+/// Format raw bytes into a classic 16-byte-per-row hex + ASCII dump.
+pub fn format_hex_dump(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return "(empty binary: 0 bytes)".to_string();
+    }
+    let mut lines = Vec::with_capacity(bytes.len().div_ceil(16));
+    for (row_idx, chunk) in bytes.chunks(16).enumerate() {
+        let offset = row_idx * 16;
+        let mut hex = String::with_capacity(49);
+        for i in 0..16 {
+            if i == 8 {
+                hex.push(' ');
+            }
+            if let Some(b) = chunk.get(i) {
+                hex.push_str(&format!("{b:02x} "));
+            } else {
+                hex.push_str("   ");
+            }
+        }
+        let ascii: String = chunk
+            .iter()
+            .map(|&b| {
+                if (0x20..=0x7e).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        lines.push(format!("{offset:08x}  {hex} |{ascii}|"));
+    }
+    lines.join("\n")
+}
+
+/// Decode base64 text (ignoring ASCII whitespace, accepting standard or unpadded).
+pub fn decode_base64_forgiving(input: &str) -> Result<Vec<u8>, String> {
+    let cleaned: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    STANDARD
+        .decode(&cleaned)
+        .or_else(|_| STANDARD_NO_PAD.decode(&cleaned))
+        .map_err(|e| format!("Invalid Base64: {e}"))
+}
+
 fn is_option_f(key: KeyEvent) -> bool {
     matches!(key.code, KeyCode::Char('f' | 'F')) && key.modifiers.contains(KeyModifiers::ALT)
         || matches!(key.code, KeyCode::Char('ƒ'))
@@ -51,8 +101,15 @@ fn is_option_f(key: KeyEvent) -> bool {
 
 impl ValueModalState {
     pub fn new(entry: &Entry, initial_sub: ModalSub) -> Self {
-        let opened_as_json = !entry.binary && is_json(&entry.value);
-        let draft = if opened_as_json {
+        let is_binary = entry.binary;
+        let opened_as_json = !is_binary && is_json(&entry.value);
+        let draft = if is_binary {
+            entry
+                .raw_bytes
+                .as_deref()
+                .map(|b| STANDARD.encode(b))
+                .unwrap_or_default()
+        } else if opened_as_json {
             pretty(&entry.value)
         } else {
             entry.value.clone()
@@ -65,11 +122,38 @@ impl ValueModalState {
             draft,
             cursor,
             scroll: 0,
+            is_binary,
+            binary_hex_view: is_binary,
             opened_as_json,
             formatted: opened_as_json,
             opened_from_view: initial_sub == ModalSub::View,
             validation_error: None,
             undo_stack: UndoStack::default(),
+        }
+    }
+
+    fn validate_current(&self) -> Result<(), String> {
+        if self.is_binary {
+            decode_base64_forgiving(&self.draft).map(|_| ())
+        } else if self.opened_as_json {
+            self.validate_json()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn commit_action(&self) -> Result<ValueModalAction, String> {
+        if self.is_binary {
+            let bytes = decode_base64_forgiving(&self.draft)?;
+            Ok(ValueModalAction::CommitBinary {
+                entry_id: self.entry_id.clone(),
+                bytes,
+            })
+        } else {
+            Ok(ValueModalAction::Commit {
+                entry_id: self.entry_id.clone(),
+                value: self.commit_value(),
+            })
         }
     }
 
@@ -122,7 +206,7 @@ impl ValueModalState {
         {
             self.undo_stack.push(prev);
         }
-        if self.validation_error.is_some() && self.validate_json().is_ok() {
+        if self.validation_error.is_some() && self.validate_current().is_ok() {
             self.validation_error = None;
         }
     }
@@ -134,8 +218,13 @@ impl ValueModalState {
         is_binary: bool,
         editor_height: usize,
     ) -> ValueModalAction {
-        if !is_binary && is_option_f(key) {
-            self.toggle_format();
+        if is_option_f(key) {
+            if is_binary && sub == ModalSub::View {
+                self.binary_hex_view = !self.binary_hex_view;
+                self.scroll = 0;
+            } else if !is_binary {
+                self.toggle_format();
+            }
             return ValueModalAction::None;
         }
 
@@ -148,7 +237,7 @@ impl ValueModalState {
                         {
                             self.draft = d;
                             self.cursor = c;
-                            if self.validation_error.is_some() && self.validate_json().is_ok() {
+                            if self.validation_error.is_some() && self.validate_current().is_ok() {
                                 self.validation_error = None;
                             }
                         }
@@ -160,7 +249,7 @@ impl ValueModalState {
                         {
                             self.draft = d;
                             self.cursor = c;
-                            if self.validation_error.is_some() && self.validate_json().is_ok() {
+                            if self.validation_error.is_some() && self.validate_current().is_ok() {
                                 self.validation_error = None;
                             }
                         }
@@ -172,9 +261,7 @@ impl ValueModalState {
             let prev = (self.draft.clone(), self.cursor);
             return match handle_multiline_key(&mut self.draft, &mut self.cursor, key) {
                 MultilineAction::Exit => {
-                    if self.opened_as_json
-                        && let Err(msg) = self.validate_json()
-                    {
+                    if let Err(msg) = self.validate_current() {
                         self.validation_error = Some(msg);
                         return ValueModalAction::None;
                     }
@@ -182,15 +269,18 @@ impl ValueModalState {
                     if self.opened_from_view {
                         ValueModalAction::SetSub(ModalSub::View)
                     } else {
-                        ValueModalAction::Commit {
-                            entry_id: self.entry_id.clone(),
-                            value: self.commit_value(),
+                        match self.commit_action() {
+                            Ok(act) => act,
+                            Err(msg) => {
+                                self.validation_error = Some(msg);
+                                ValueModalAction::None
+                            }
                         }
                     }
                 }
                 MultilineAction::Changed => {
                     self.undo_stack.push(prev);
-                    if self.validation_error.is_some() && self.validate_json().is_ok() {
+                    if self.validation_error.is_some() && self.validate_current().is_ok() {
                         self.validation_error = None;
                     }
                     ValueModalAction::None
@@ -199,18 +289,27 @@ impl ValueModalState {
             };
         }
 
-        let json = is_json(&self.draft);
-        let line_count = self.draft.split('\n').count();
+        let json = !is_binary && is_json(&self.draft);
+        let view_text = self.view_display_text();
+        let line_count = view_text.split('\n').count();
         let max_scroll = line_count.saturating_sub(editor_height.max(1));
 
         match key.code {
             KeyCode::Esc => ValueModalAction::Cancel,
-            KeyCode::Enter | KeyCode::Char('s') => ValueModalAction::Commit {
-                entry_id: self.entry_id.clone(),
-                value: self.commit_value(),
+            KeyCode::Enter | KeyCode::Char('s') => match self.commit_action() {
+                Ok(act) => act,
+                Err(msg) => {
+                    self.validation_error = Some(msg);
+                    ValueModalAction::None
+                }
             },
-            KeyCode::Char('e') if !is_binary => ValueModalAction::SetSub(ModalSub::Edit),
-            KeyCode::Char('y') if !is_binary => ValueModalAction::Copy(self.draft.clone()),
+            KeyCode::Char('e') => ValueModalAction::SetSub(ModalSub::Edit),
+            KeyCode::Char('y') => ValueModalAction::Copy(self.draft.clone()),
+            KeyCode::Char('x') if is_binary => {
+                self.binary_hex_view = !self.binary_hex_view;
+                self.scroll = 0;
+                ValueModalAction::None
+            }
             KeyCode::Char('p') if json => {
                 self.draft = pretty(&self.draft);
                 self.formatted = true;
@@ -241,10 +340,24 @@ impl ValueModalState {
                 ValueModalAction::None
             }
             KeyCode::PageDown => {
-                self.scroll = (self.scroll + editor_height.max(1)).min(max_scroll);
+                self.scroll = self
+                    .scroll
+                    .saturating_add(editor_height.max(1))
+                    .min(max_scroll);
                 ValueModalAction::None
             }
             _ => ValueModalAction::None,
+        }
+    }
+
+    pub fn view_display_text(&self) -> String {
+        if self.is_binary && self.binary_hex_view {
+            match decode_base64_forgiving(&self.draft) {
+                Ok(bytes) => format_hex_dump(&bytes),
+                Err(_) => self.draft.clone(),
+            }
+        } else {
+            self.draft.clone()
         }
     }
 }
@@ -254,24 +367,32 @@ pub fn render_value_editor_modal(
     area: Rect,
     entry: &Entry,
     sub: ModalSub,
+    mask_mode: MaskMode,
     state: &mut ValueModalState,
     theme: &Theme,
 ) {
     let key_display = if entry.key.trim().is_empty() {
-        "(unnamed)"
+        "(unnamed)".to_string()
     } else {
-        entry.key.as_str()
+        sanitize_single_line(&entry.key)
     };
     let title = format!("Value · {key_display}");
-    let json = is_json(&state.draft);
-    let extra = format!(
-        "{}{} · {}",
-        if json { "JSON" } else { "text" },
-        if entry.binary {
-            " · binary (read-only)"
+    let json = !state.is_binary && is_json(&state.draft);
+    let kind_label = if state.is_binary {
+        if sub == ModalSub::Edit {
+            "binary (base64)"
+        } else if state.binary_hex_view {
+            "binary (hex)"
         } else {
-            ""
-        },
+            "binary (base64)"
+        }
+    } else if json {
+        "JSON"
+    } else {
+        "text"
+    };
+    let extra = format!(
+        "{kind_label} · {}",
         if sub == ModalSub::Edit {
             "EDIT"
         } else {
@@ -321,9 +442,16 @@ pub fn render_value_editor_modal(
             json || state.opened_as_json,
             theme,
         );
+    } else if mask_mode == MaskMode::HideAll {
+        let masked_line = Line::from(Span::styled(
+            "••••••••  (masked in Hide All mode — press e to edit or Esc to close)",
+            Style::default().add_modifier(Modifier::DIM),
+        ));
+        frame.render_widget(Paragraph::new(masked_line), body_area);
     } else {
         let editor_height = body_area.height as usize;
-        let lines: Vec<&str> = state.draft.split('\n').collect();
+        let display_text = state.view_display_text();
+        let lines: Vec<&str> = display_text.split('\n').collect();
         let max_scroll = lines.len().saturating_sub(editor_height.max(1));
         state.scroll = state.scroll.min(max_scroll);
         let start = state.scroll;
@@ -341,7 +469,7 @@ pub fn render_value_editor_modal(
                     if json && !l.is_empty() {
                         highlight_json_line(l, theme)
                     } else if !l.is_empty() {
-                        Line::from(Span::raw((*l).to_string()))
+                        Line::from(Span::raw(sanitize_single_line(l)))
                     } else {
                         Line::from(Span::raw(" "))
                     }
@@ -364,7 +492,7 @@ pub fn render_value_editor_modal(
     if let (Some(e_area), Some(err_msg)) = (err_area, &state.validation_error) {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                err_msg.clone(),
+                sanitize_single_line(err_msg),
                 Style::default().fg(theme.error),
             )),
             e_area,
@@ -382,19 +510,22 @@ pub fn render_value_editor_modal(
         "Alt+f"
     };
     let help_text = if sub == ModalSub::View {
-        format!(
-            "{}{}↑/↓ scroll · Enter/s save · Esc cancel",
-            if entry.binary {
-                ""
-            } else {
-                "e edit · y copy · "
-            },
-            if json {
-                format!("{fmt_key} format · ")
-            } else {
-                String::new()
-            }
-        )
+        if state.is_binary {
+            format!(
+                "e edit base64 · x/{fmt_key} hex/base64 · y copy base64 · ↑/↓ scroll · Enter/s save · Esc cancel"
+            )
+        } else {
+            format!(
+                "e edit · y copy · {}↑/↓ scroll · Enter/s save · Esc cancel",
+                if json {
+                    format!("{fmt_key} format · ")
+                } else {
+                    String::new()
+                }
+            )
+        }
+    } else if state.is_binary {
+        format!("edit base64 · arrows move · {esc_hint}")
     } else if json || state.opened_as_json {
         format!("type · arrows move · {fmt_key} format · Enter newline · {esc_hint}")
     } else {
@@ -420,6 +551,7 @@ mod tests {
             value: r#"{"a":1,"b":true}"#.to_string(),
             original_key: Some("CFG".to_string()),
             binary: false,
+            raw_bytes: None,
         }
     }
 
@@ -508,6 +640,7 @@ mod tests {
             value: "{ \"a\": 1, \"b\": true }\n".to_string(),
             original_key: Some("CFG".to_string()),
             binary: false,
+            raw_bytes: None,
         };
         let mut from_list = ValueModalState::new(&spaced_entry, ModalSub::Edit);
         let act = from_list.handle_key(
@@ -533,6 +666,7 @@ mod tests {
             value: "hi".to_string(),
             original_key: Some("NOTE".to_string()),
             binary: false,
+            raw_bytes: None,
         };
         let mut st = ValueModalState::new(&entry, ModalSub::Edit);
         st.handle_key(
@@ -573,5 +707,61 @@ mod tests {
             20,
         );
         assert_eq!(st.draft, "hi!");
+    }
+
+    #[test]
+    fn binary_viewer_shows_hex_and_edits_base64() {
+        let entry = Entry {
+            id: "bin1".to_string(),
+            key: "TLS_RAW_KEY".to_string(),
+            value: "<binary: 3 bytes>".to_string(),
+            original_key: Some("TLS_RAW_KEY".to_string()),
+            binary: true,
+            raw_bytes: Some(vec![0xff, 0x00, 0x41]),
+        };
+        let mut st = ValueModalState::new(&entry, ModalSub::View);
+        assert!(st.is_binary);
+        assert!(st.binary_hex_view);
+        assert_eq!(st.draft, "/wBB");
+        let hex = st.view_display_text();
+        assert!(hex.contains("ff 00 41"));
+        assert!(hex.contains("|..A|"));
+
+        // Toggle hex -> base64 with 'x'
+        st.handle_key(
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            ModalSub::View,
+            true,
+            20,
+        );
+        assert!(!st.binary_hex_view);
+        assert_eq!(st.view_display_text(), "/wBB");
+
+        // Invalid base64 stays in edit mode with error
+        st.draft = "!!!not-base64!!!".to_string();
+        let act = st.handle_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            ModalSub::Edit,
+            true,
+            20,
+        );
+        assert_eq!(act, ValueModalAction::None);
+        assert!(st.validation_error.is_some());
+
+        // Valid base64 commits raw bytes
+        st.draft = STANDARD.encode(b"plain");
+        let act = st.handle_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            ModalSub::View,
+            true,
+            20,
+        );
+        assert_eq!(
+            act,
+            ValueModalAction::CommitBinary {
+                entry_id: "bin1".to_string(),
+                bytes: b"plain".to_vec(),
+            }
+        );
     }
 }

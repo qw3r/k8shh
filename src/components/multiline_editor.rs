@@ -59,9 +59,9 @@ fn char_to_byte(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-/// Insert pasted text into a multiline buffer (normalizing `\r\n` to `\n`).
+/// Insert pasted text into a multiline buffer (normalizing `\r\n` to `\n` and stripping control/BiDi chars).
 pub fn insert_multiline_str(value: &mut String, cursor: &mut usize, text: &str) -> MultilineAction {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = crate::util::text::sanitize_paste(text, true);
     if normalized.is_empty() {
         return MultilineAction::None;
     }
@@ -218,7 +218,9 @@ pub fn handle_multiline_key(
 
 fn render_cursor_line(text: &str, col: usize, width: usize) -> Line<'static> {
     let w = width.max(1);
-    let chars: Vec<char> = text.chars().collect();
+    let sanitized = crate::util::text::sanitize_single_line(text);
+    let chars: Vec<char> = sanitized.chars().collect();
+    let col = col.min(chars.len());
     let h_offset = if col > w.saturating_sub(1) {
         col - (w - 1)
     } else {
@@ -227,7 +229,7 @@ fn render_cursor_line(text: &str, col: usize, width: usize) -> Line<'static> {
     let end = (h_offset + w).min(chars.len());
     let local_col = col.saturating_sub(h_offset);
 
-    let before: String = chars[h_offset..h_offset + local_col.min(end - h_offset)]
+    let before: String = chars[h_offset..h_offset + local_col.min(end.saturating_sub(h_offset))]
         .iter()
         .collect();
     let at_idx = h_offset + local_col;
@@ -285,9 +287,12 @@ pub fn render_multiline_editor(
         if idx == loc.line && is_active {
             rendered_lines.push(render_cursor_line(text, loc.col, width));
         } else if highlight_json && !text.is_empty() {
-            rendered_lines.push(highlight_json_line(text, theme));
+            let safe = crate::util::text::sanitize_single_line(text);
+            rendered_lines.push(highlight_json_line(&safe, theme));
         } else if !text.is_empty() {
-            rendered_lines.push(Line::from(Span::raw(text.to_string())));
+            rendered_lines.push(Line::from(Span::raw(
+                crate::util::text::sanitize_single_line(text),
+            )));
         } else {
             rendered_lines.push(Line::from(Span::raw(" ")));
         }

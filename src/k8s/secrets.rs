@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 
-use super::types::{Entry, EntryChange, MergePatchBody};
+use super::types::{Entry, EntryChange, MergePatchBody, PatchMetadata};
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -14,6 +14,7 @@ static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct DecodedValue {
     pub value: String,
     pub binary: bool,
+    pub raw_bytes: Option<Vec<u8>>,
 }
 
 /// Generate a process-unique entry id (used for UI keys and selection).
@@ -27,29 +28,45 @@ pub fn new_entry_id() -> String {
 }
 
 /// Decode raw Secret bytes. Values that are not valid UTF-8 (or contain a
-/// NUL byte) are reported as binary and shown read-only so we never corrupt them.
+/// NUL byte) are flagged as binary while preserving `raw_bytes` for hex/base64 viewing & editing.
 pub fn decode_secret_bytes(bytes: &[u8]) -> DecodedValue {
     match std::str::from_utf8(bytes) {
         Ok(s) if !s.contains('\0') => DecodedValue {
             value: s.to_string(),
             binary: false,
+            raw_bytes: None,
         },
         _ => DecodedValue {
             value: format!("<binary: {} bytes>", bytes.len()),
             binary: true,
+            raw_bytes: Some(bytes.to_vec()),
         },
     }
 }
 
-/// Decode a base64 Secret value. Values that are not valid UTF-8 (or contain a
-/// NUL byte) are reported as binary and shown read-only so we never corrupt them.
+/// Decode a base64 Secret value (accepting whitespace-wrapped or unpadded base64).
+/// If the input is not valid base64 (for instance, a raw numeric or plaintext string
+/// stored by a backup controller) and contains no NUL byte, it is preserved as UTF-8 text
+/// rather than misclassified as `<binary: 0 bytes>`.
 pub fn decode_secret_value(base64_str: &str) -> DecodedValue {
-    match STANDARD.decode(base64_str) {
-        Ok(buf) => decode_secret_bytes(&buf),
-        Err(_) => DecodedValue {
-            value: "<binary: 0 bytes>".to_string(),
-            binary: true,
-        },
+    let cleaned: String = base64_str
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if let Ok(buf) = STANDARD
+        .decode(&cleaned)
+        .or_else(|_| STANDARD_NO_PAD.decode(&cleaned))
+    {
+        return decode_secret_bytes(&buf);
+    }
+    if !base64_str.contains('\0') {
+        DecodedValue {
+            value: base64_str.to_string(),
+            binary: false,
+            raw_bytes: None,
+        }
+    } else {
+        decode_secret_bytes(base64_str.as_bytes())
     }
 }
 
@@ -66,6 +83,7 @@ pub fn entries_from_data(data: &BTreeMap<String, String>) -> Vec<Entry> {
                 value: decoded.value,
                 original_key: Some(key.clone()),
                 binary: decoded.binary,
+                raw_bytes: decoded.raw_bytes,
             }
         })
         .collect()
@@ -84,6 +102,7 @@ pub fn entries_from_bytes(data: &BTreeMap<String, Vec<u8>>) -> Vec<Entry> {
                 value: decoded.value,
                 original_key: Some(key.clone()),
                 binary: decoded.binary,
+                raw_bytes: decoded.raw_bytes,
             }
         })
         .collect()
@@ -102,6 +121,7 @@ pub fn blank_entry() -> Entry {
         value: String::new(),
         original_key: None,
         binary: false,
+        raw_bytes: None,
     }
 }
 
@@ -128,13 +148,13 @@ pub fn compute_changes(original: &[Entry], working: &[Entry]) -> Vec<EntryChange
             continue;
         };
         surviving_original_keys.insert(orig_key);
-        let old_value = original_by_key
-            .get(orig_key)
-            .map(|o| o.value.as_str())
-            .unwrap_or("");
+        let orig = original_by_key.get(orig_key).copied();
+        let old_value = orig.map(|o| o.value.as_str()).unwrap_or("");
         let renamed = orig_key != w.key;
-        // Binary values cannot change in-place; only a rename is meaningful.
-        let value_changed = !w.binary && old_value != w.value;
+        let value_changed = match orig {
+            Some(o) if w.binary || o.binary => o.binary != w.binary || o.raw_bytes != w.raw_bytes,
+            _ => old_value != w.value,
+        };
         if renamed {
             changes.push(EntryChange::Renamed {
                 old_key: orig_key.to_string(),
@@ -162,53 +182,100 @@ pub fn compute_changes(original: &[Entry], working: &[Entry]) -> Vec<EntryChange
 }
 
 /// Build a JSON merge patch that touches only changed keys:
-/// - upserts (added / renamed-target / value-changed) go in `stringData`
-/// - deletions (removed / renamed-source) go in `data` as `null`
+/// - text upserts (added / renamed-target / value-changed) go in `stringData`
+/// - binary upserts (added / renamed-target / raw_bytes-changed) go in `data` as base64
+/// - deletions (removed / renamed-source not also upserted) go in `data` as `null`
 ///
-/// Binary entries are never re-sent, so they are preserved untouched.
+/// Guarantees that no key is ever both upserted and deleted (`null`) in the same patch.
 pub fn build_merge_patch(original: &[Entry], working: &[Entry]) -> MergePatchBody {
+    build_merge_patch_with_rv(original, working, None)
+}
+
+/// Same as `build_merge_patch`, optionally attaching `metadata.resourceVersion` for
+/// Kubernetes optimistic concurrency control (HTTP 409 Conflict on concurrent edits).
+pub fn build_merge_patch_with_rv(
+    original: &[Entry],
+    working: &[Entry],
+    resource_version: Option<&str>,
+) -> MergePatchBody {
     let mut string_data: BTreeMap<String, String> = BTreeMap::new();
     let mut data: BTreeMap<String, Option<String>> = BTreeMap::new();
     let original_by_key: HashMap<&str, &Entry> =
         original.iter().map(|e| (e.key.as_str(), e)).collect();
+    let working_keys: HashSet<&str> = working.iter().map(|e| e.key.as_str()).collect();
     let mut surviving_original_keys: HashSet<&str> = HashSet::new();
 
     for w in working {
         if let Some(orig_key) = w.original_key.as_deref() {
             surviving_original_keys.insert(orig_key);
         }
+        let is_new = w.original_key.is_none();
+        let renamed = !is_new && w.original_key.as_deref() != Some(w.key.as_str());
+        let orig = w
+            .original_key
+            .as_deref()
+            .and_then(|k| original_by_key.get(k).copied());
+
         if w.binary {
-            // Cannot safely re-encode binary; only honor a rename by moving the key.
-            if let Some(orig_key) = w.original_key.as_deref()
-                && orig_key != w.key
+            let value_changed = orig.is_none_or(|o| !o.binary || o.raw_bytes != w.raw_bytes);
+            if (is_new || renamed || value_changed)
+                && let Some(bytes) = &w.raw_bytes
             {
-                data.insert(orig_key.to_string(), None);
+                data.insert(w.key.clone(), Some(STANDARD.encode(bytes)));
+            }
+            if renamed
+                && let Some(orig_key) = w.original_key.as_deref()
+                && !working_keys.contains(orig_key)
+            {
+                data.entry(orig_key.to_string()).or_insert(None);
             }
             continue;
         }
-        let is_new = w.original_key.is_none();
-        let renamed = !is_new && w.original_key.as_deref() != Some(w.key.as_str());
-        let old_value = w
-            .original_key
-            .as_deref()
-            .and_then(|k| original_by_key.get(k))
-            .map(|o| o.value.as_str());
-        let changed = is_new || renamed || old_value != Some(w.value.as_str());
+
+        let old_value = orig.map(|o| o.value.as_str());
+        let changed = is_new
+            || renamed
+            || orig.is_some_and(|o| o.binary)
+            || old_value != Some(w.value.as_str());
         if changed {
             string_data.insert(w.key.clone(), w.value.clone());
         }
-        if renamed && let Some(orig_key) = w.original_key.as_deref() {
-            data.insert(orig_key.to_string(), None);
+        if renamed
+            && let Some(orig_key) = w.original_key.as_deref()
+            && !working_keys.contains(orig_key)
+        {
+            data.entry(orig_key.to_string()).or_insert(None);
         }
     }
 
     for o in original {
-        if !surviving_original_keys.contains(o.key.as_str()) {
-            data.insert(o.key.clone(), None);
+        if !surviving_original_keys.contains(o.key.as_str())
+            && !working_keys.contains(o.key.as_str())
+        {
+            data.entry(o.key.clone()).or_insert(None);
         }
     }
 
+    // Never emit `data[k] = null` for any key being upserted in `string_data`.
+    for k in string_data.keys() {
+        if matches!(data.get(k), Some(None)) {
+            data.remove(k);
+        }
+    }
+
+    let has_changes = !string_data.is_empty() || !data.is_empty();
+    let metadata = if has_changes {
+        resource_version
+            .filter(|rv| !rv.is_empty())
+            .map(|rv| PatchMetadata {
+                resource_version: rv.to_string(),
+            })
+    } else {
+        None
+    };
+
     MergePatchBody {
+        metadata,
         string_data: (!string_data.is_empty()).then_some(string_data),
         data: (!data.is_empty()).then_some(data),
     }
@@ -256,6 +323,7 @@ mod tests {
             DecodedValue {
                 value: "hello".to_string(),
                 binary: false,
+                raw_bytes: None,
             }
         );
         // 0xff 0xfe is not valid utf-8
@@ -297,6 +365,7 @@ mod tests {
             value: "4".to_string(),
             original_key: None,
             binary: false,
+            raw_bytes: None,
         });
 
         assert!(is_dirty(&original, &working));
@@ -326,6 +395,7 @@ mod tests {
             value: "4".to_string(),
             original_key: None,
             binary: false,
+            raw_bytes: None,
         }); // add D
 
         let patch = build_merge_patch(&original, &working);
@@ -375,6 +445,7 @@ mod tests {
                 value: String::new(),
                 original_key: Some("A".to_string()),
                 binary: false,
+                raw_bytes: None,
             },
             Entry {
                 id: "2".to_string(),
@@ -382,6 +453,7 @@ mod tests {
                 value: String::new(),
                 original_key: None,
                 binary: false,
+                raw_bytes: None,
             },
         ]);
         assert_eq!(dupes, vec!["A"]);

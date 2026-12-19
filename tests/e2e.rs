@@ -463,10 +463,7 @@ async fn e2e_backups_key_scoped_overall_diff_search_and_restore() {
     // 'b' opens key-scoped backup history for LOG_LEVEL
     h.key(KeyCode::Char('b')).await;
     assert_eq!(h.app.state.mode, Mode::BackupModal);
-    assert!(
-        h.screen_text()
-            .contains("Backups: storefront/LOG_LEVEL")
-    );
+    assert!(h.screen_text().contains("Backups: storefront/LOG_LEVEL"));
 
     // 'B' inside modal switches to overall backups
     h.key(KeyCode::Char('B')).await;
