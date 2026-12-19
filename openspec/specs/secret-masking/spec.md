@@ -25,7 +25,11 @@ In `Smart` mode, JSON objects and arrays MUST be masked recursively at the field
 - **THEN** non-empty string values under sensitive field names (or whose value looks like a secret) are replaced with `"••••"`, numbers/booleans under sensitive field names become `"••••"`, and connection strings inside JSON strings have their passwords masked
 
 ### Requirement: Smart Masking for Connection Strings, Sensitive Names, and Secret Prefixes
-In `Smart` mode, the application SHALL redact passwords inside URI credentials and mask full values (`"••••••••"`) for sensitive key names, PEM private keys, and recognized secret token prefixes.
+In `Smart` mode, keys starting with `FLIPPER_` (case-sensitive) MUST remain unmasked. For other keys, the application SHALL redact passwords inside URI credentials and mask full values (`"••••••••"`) for sensitive key names, PEM private keys, and recognized secret token prefixes.
+
+#### Scenario: FLIPPER_ prefix exemption
+- **WHEN** mask mode is `Smart` and a key starts with `"FLIPPER_"` (for example `FLIPPER_CHECKOUT_TOKEN_V2`)
+- **THEN** its value is displayed unmasked
 
 #### Scenario: URI connection string password redaction
 - **WHEN** mask mode is `Smart` and a value contains `scheme://user:password@host`
