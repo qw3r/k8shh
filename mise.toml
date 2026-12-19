@@ -33,6 +33,10 @@ run = "cargo test"
 description = "Run E2E user-journey and randomized fuzz tests"
 run = "cargo test --test e2e"
 
+[tasks."test:mbt"]
+description = "Run Quint Model-Based Testing conformance checks against Rust code"
+run = "cargo test --test quint_mbt"
+
 [tasks.lint]
 description = "Run clippy lints across all targets"
 run = "cargo clippy --all-targets"

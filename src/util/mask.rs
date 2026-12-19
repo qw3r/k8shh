@@ -170,6 +170,11 @@ pub fn mask_value_for_display(key: &str, value: &str, mode: MaskMode) -> String 
         MaskMode::Reveal => value.to_string(),
         MaskMode::HideAll => MASK_STR.to_string(),
         MaskMode::Smart => {
+            // 0. Feature-flag env vars starting with `FLIPPER_` are exempt from Smart masking.
+            if key.starts_with("FLIPPER_") {
+                return value.to_string();
+            }
+
             // 1. If it's a JSON object/array, selectively mask sensitive fields
             //    (e.g. `secret` in EscherKeyPools) and connection strings inside JSON.
             let trimmed = value.trim();
@@ -238,6 +243,15 @@ mod tests {
         assert_eq!(
             mask_value_for_display("MAX_CONCURRENCY", "32", MaskMode::Smart),
             "32"
+        );
+        // FLIPPER_* feature-flag env vars are ignored by Smart masking even if their name contains sensitive words
+        assert_eq!(
+            mask_value_for_display("FLIPPER_API_TOKEN", "enabled", MaskMode::Smart),
+            "enabled"
+        );
+        assert_eq!(
+            mask_value_for_display("FLIPPER_SECRET_FLAG", "true", MaskMode::HideAll),
+            "••••••••"
         );
     }
 
