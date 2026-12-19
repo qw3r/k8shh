@@ -72,6 +72,8 @@ fn match_keyword(line: &str, bytes: &[u8], i: usize, kw: &str) -> bool {
 /// treated as keys. Anything unrecognized is emitted as plain text, so this is
 /// safe to run on partially-invalid JSON while the user is editing.
 pub fn highlight_json_line(line: &str, theme: &Theme) -> Line<'static> {
+    let clean = crate::util::text::sanitize_single_line(line);
+    let line = clean.as_str();
     let bytes = line.as_bytes();
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut plain_start = 0;

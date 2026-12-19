@@ -40,7 +40,9 @@ use crate::components::value_editor_modal::{
 };
 use crate::k8s::backups::{materialize_snapshot_entries, parse_backup_json};
 use crate::k8s::client::{K8sClient, describe_error, is_auth_error};
-use crate::k8s::secrets::{build_merge_patch, compute_changes, find_duplicate_keys, is_dirty};
+use crate::k8s::secrets::{
+    build_merge_patch_with_rv, compute_changes, find_duplicate_keys, is_dirty,
+};
 use crate::k8s::types::{BackupScope, ContextInfo, Entry, LoadedSecret, SecretRef};
 use crate::state::config::{load_config, save_theme_name};
 use crate::state::persistence::{
@@ -526,7 +528,11 @@ impl App {
         ) else {
             return;
         };
-        let patch = build_merge_patch(&self.state.original, &self.state.entries);
+        let patch = build_merge_patch_with_rv(
+            &self.state.original,
+            &self.state.entries,
+            self.state.resource_version.as_deref(),
+        );
         self.dispatch(Action::SetLoading {
             loading: true,
             message: Some("Saving changes…".to_string()),
@@ -885,7 +891,15 @@ impl App {
                 .entries
                 .iter()
                 .filter(|e| {
-                    e.key.to_lowercase().contains(&q) || e.value.to_lowercase().contains(&q)
+                    e.key.to_lowercase().contains(&q)
+                        || (self.state.mask_mode != MaskMode::HideAll
+                            && crate::util::mask::mask_value_for_display(
+                                &e.key,
+                                &e.value,
+                                self.state.mask_mode,
+                            )
+                            .to_lowercase()
+                            .contains(&q))
                 })
                 .collect()
         }
@@ -988,10 +1002,13 @@ impl App {
         paused: &Arc<AtomicBool>,
     ) {
         paused.store(true, Ordering::SeqCst);
+        // Wait briefly so the stdin reader thread observes `paused` before spawning gcloud.
+        std::thread::sleep(Duration::from_millis(60));
         self.dispatch(Action::CloseMode);
         let _ = disable_raw_mode();
         let _ = execute!(
             io::stdout(),
+            crossterm::cursor::Show,
             PopKeyboardEnhancementFlags,
             DisableMouseCapture,
             DisableBracketedPaste,
@@ -1001,6 +1018,11 @@ impl App {
 
         let status = std::process::Command::new("gcloud")
             .args(["auth", "login"])
+            .env_remove("PYTHONPATH")
+            .env_remove("PYTHONSTARTUP")
+            .env_remove("CLOUDSDK_PYTHON")
+            .env_remove("LD_PRELOAD")
+            .env_remove("DYLD_INSERT_LIBRARIES")
             .status();
 
         let _ = execute!(
@@ -1236,8 +1258,7 @@ impl App {
             }
             Mode::Select { .. } | Mode::ThemeSelect => {
                 if let Some(sel) = &mut self.select_state {
-                    let cleaned: String =
-                        text.chars().filter(|&c| c != '\r' && c != '\n').collect();
+                    let cleaned = crate::util::text::sanitize_paste(text, false);
                     if !cleaned.is_empty() {
                         sel.query.push_str(&cleaned);
                         sel.index = 0;
@@ -1518,6 +1539,10 @@ impl App {
                         ValueModalAction::Commit { entry_id, value } => {
                             self.value_modal = None;
                             self.dispatch(Action::CommitValue { entry_id, value });
+                        }
+                        ValueModalAction::CommitBinary { entry_id, bytes } => {
+                            self.value_modal = None;
+                            self.dispatch(Action::CommitBinary { entry_id, bytes });
                         }
                         ValueModalAction::Copy(val) => {
                             self.copy_to_clipboard(&val, "value");
@@ -1817,7 +1842,9 @@ impl App {
             }
             KeyCode::Enter => {
                 if let Some((id, binary, value)) = self.selected_entry_id_and_binary() {
-                    if !binary && (is_json(&value) || value.contains('\n')) {
+                    if binary {
+                        self.open_value_modal(id, ModalSub::View);
+                    } else if is_json(&value) || value.contains('\n') {
                         self.open_value_modal(id, ModalSub::Edit);
                     } else {
                         self.begin_edit(EditingField::Value);
@@ -2124,7 +2151,15 @@ impl App {
                     } else {
                         centered_rect(middle_area, modal_w, modal_h)
                     };
-                    render_value_editor_modal(frame, rect, entry, *sub, vm, &self.theme);
+                    render_value_editor_modal(
+                        frame,
+                        rect,
+                        entry,
+                        *sub,
+                        self.state.mask_mode,
+                        vm,
+                        &self.theme,
+                    );
                 }
             }
             Mode::ConfirmSave => {
@@ -2135,6 +2170,7 @@ impl App {
                     rect,
                     &changes,
                     self.state.restart_on_save,
+                    self.state.mask_mode,
                     &mut self.confirm_save_scroll,
                     &self.theme,
                 );
@@ -2177,7 +2213,7 @@ impl App {
                 );
                 let dim = Style::default().add_modifier(Modifier::DIM);
                 let lines = vec![
-                    Line::from(message.clone()),
+                    Line::from(crate::util::text::sanitize_single_line(message)),
                     Line::from(Span::styled(
                         "Log in with gcloud (opens your browser), then the action retries.",
                         dim,
@@ -2217,6 +2253,7 @@ impl App {
                         rect,
                         entry,
                         orig,
+                        self.state.mask_mode,
                         &mut self.key_diff_scroll,
                         &self.theme,
                     );
@@ -2334,7 +2371,10 @@ impl App {
             };
             let mut spans = vec![
                 Span::styled(icon, Style::default().fg(color)),
-                Span::raw(format!(" {}", item.name)),
+                Span::raw(format!(
+                    " {}",
+                    crate::util::text::sanitize_single_line(&item.name)
+                )),
             ];
             if item.status != RestartStatus::Pending {
                 let label = match item.status {
@@ -2391,15 +2431,29 @@ fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-fn restore_terminal() {
+fn restore_terminal(kitty_enabled: bool) {
     let _ = disable_raw_mode();
+    let mut out = io::stdout();
+    if kitty_enabled {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
     let _ = execute!(
-        io::stdout(),
-        PopKeyboardEnhancementFlags,
+        out,
+        crossterm::cursor::Show,
         DisableMouseCapture,
         DisableBracketedPaste,
         LeaveAlternateScreen
     );
+}
+
+struct TermGuard {
+    kitty_enabled: bool,
+}
+
+impl Drop for TermGuard {
+    fn drop(&mut self) {
+        restore_terminal(self.kitty_enabled);
+    }
 }
 
 /// Run the interactive Ratatui TUI against the default kubeconfig.
@@ -2409,13 +2463,15 @@ pub async fn run() -> anyhow::Result<()> {
 
 /// Run the interactive Ratatui TUI, optionally using the in-memory mock backend.
 pub async fn run_with_options(mock: bool) -> anyhow::Result<()> {
+    let kitty_enabled = matches!(supports_keyboard_enhancement(), Ok(true));
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        restore_terminal();
+        restore_terminal(kitty_enabled);
         prev_hook(info);
     }));
 
     enable_raw_mode()?;
+    let _guard = TermGuard { kitty_enabled };
     let mut stdout = io::stdout();
     execute!(
         stdout,
@@ -2423,7 +2479,7 @@ pub async fn run_with_options(mock: bool) -> anyhow::Result<()> {
         EnableBracketedPaste,
         EnableMouseCapture
     )?;
-    if matches!(supports_keyboard_enhancement(), Ok(true)) {
+    if kitty_enabled {
         let _ = execute!(
             stdout,
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
@@ -2433,8 +2489,6 @@ pub async fn run_with_options(mock: bool) -> anyhow::Result<()> {
     let mut terminal = Terminal::new(backend)?;
 
     let res = run_loop(&mut terminal, mock).await;
-
-    restore_terminal();
     let _ = terminal.show_cursor();
     res
 }
@@ -2503,6 +2557,9 @@ async fn run_loop(
                     _ => {}
                 }
             }
+            _ = tokio::signal::ctrl_c() => {
+                app.should_quit = true;
+            }
             _ = tick_interval.tick(), if needs_tick => {
                 if app.state.loading {
                     app.ball_tick = app.ball_tick.wrapping_add(1);
@@ -2549,6 +2606,7 @@ mod tests {
                         value: "1".to_string(),
                         original_key: Some("A".to_string()),
                         binary: false,
+                        raw_bytes: None,
                     },
                     Entry {
                         id: "e2".to_string(),
@@ -2556,6 +2614,7 @@ mod tests {
                         value: "2".to_string(),
                         original_key: Some("B".to_string()),
                         binary: false,
+                        raw_bytes: None,
                     },
                 ],
             },
@@ -2621,6 +2680,7 @@ mod tests {
                         value: "1".to_string(),
                         original_key: Some("A".to_string()),
                         binary: false,
+                        raw_bytes: None,
                     },
                     Entry {
                         id: "e2".to_string(),
@@ -2628,6 +2688,7 @@ mod tests {
                         value: "2".to_string(),
                         original_key: Some("B".to_string()),
                         binary: false,
+                        raw_bytes: None,
                     },
                 ],
             },

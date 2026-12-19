@@ -95,10 +95,12 @@ impl MockK8sClient {
                         b"postgres://app:s3cr3t@db.example.test:5432/appdb",
                     ),
                     (
-                        "ESCHER_KEY_POOLS",
-                        br#"[{"keyId":"app_v1","secret":"escher_super_secret_key","acceptOnly":0}]"#,
+                        "ESCHER_KEY_POOL",
+                        br#"[{"keyId":"billing_storefront_v1","secret":"escher_super_secret_key","acceptOnly":0}]"#,
                     ),
                     ("FEATURE_FLAGS", feature_flags_v3.as_bytes()),
+                    ("FLIPPER_CHECKOUT_TOKEN_V2", b"*,-1042,-2088"),
+                    ("FLIPPER_NEW_SEARCH", b"101,205,4096"),
                     ("LOG_LEVEL", b"warn"),
                     ("MAX_CONCURRENCY", b"32"),
                     ("TLS_RAW_KEY", &[0xff, 0xfe, 0x00, 0x10, 0x20]),
@@ -504,9 +506,7 @@ mod tests {
         assert!(secrets.iter().any(|s| s.name == "storefront"));
         assert!(secrets.iter().all(|s| !s.name.ends_with("-backup")));
 
-        let loaded = mock
-            .read_secret("storefront", "storefront")
-            .unwrap();
+        let loaded = mock.read_secret("storefront", "storefront").unwrap();
         assert!(loaded.entries.iter().any(|e| e.key == "FEATURE_FLAGS"));
         assert!(
             loaded
@@ -536,15 +536,14 @@ mod tests {
         let mut upserts = BTreeMap::new();
         upserts.insert("LOG_LEVEL".to_string(), "error".to_string());
         let patch = MergePatchBody {
+            metadata: None,
             string_data: Some(upserts),
             data: None,
         };
         mock.patch_secret("storefront", "storefront", &patch)
             .unwrap();
 
-        let loaded = mock
-            .read_secret("storefront", "storefront")
-            .unwrap();
+        let loaded = mock.read_secret("storefront", "storefront").unwrap();
         assert_eq!(
             loaded
                 .entries

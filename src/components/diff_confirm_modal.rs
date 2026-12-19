@@ -6,16 +6,21 @@ use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarStat
 
 use crate::k8s::types::EntryChange;
 use crate::theme::Theme;
-use crate::util::text::truncate_display;
+use crate::util::mask::{MaskMode, mask_value_for_display};
+use crate::util::text::{sanitize_single_line, truncate_display};
 
 use super::titled_box::render_titled_box;
 
 fn shorten(s: &str, max_cells: usize) -> String {
-    let one_line = s.replace('\n', "↵");
-    truncate_display(&one_line, max_cells.max(4))
+    truncate_display(&sanitize_single_line(s), max_cells.max(4))
 }
 
-fn change_line(change: &EntryChange, width: usize, theme: &Theme) -> Line<'static> {
+fn change_line(
+    change: &EntryChange,
+    width: usize,
+    mask_mode: MaskMode,
+    theme: &Theme,
+) -> Line<'static> {
     let w = width.saturating_sub(16).max(10);
     match change {
         EntryChange::Added {
@@ -23,28 +28,39 @@ fn change_line(change: &EntryChange, width: usize, theme: &Theme) -> Line<'stati
             new_value,
             binary,
         } => {
+            let safe_key = sanitize_single_line(key);
+            let shown = if *binary {
+                new_value.clone()
+            } else {
+                mask_value_for_display(key, new_value, mask_mode)
+            };
             let bin = if *binary { " (binary)" } else { "" };
             Line::from(Span::styled(
-                format!("+ {key} = {}{bin}", shorten(new_value, w)),
+                format!("+ {safe_key} = {}{bin}", shorten(&shown, w)),
                 Style::default().fg(theme.success),
             ))
         }
         EntryChange::Removed { key } => Line::from(Span::styled(
-            format!("- {key}"),
+            format!("- {}", sanitize_single_line(key)),
             Style::default().fg(theme.error),
         )),
         EntryChange::Changed {
             key,
             old_value,
             new_value,
-        } => Line::from(Span::styled(
-            format!(
-                "~ {key}: {} → {}",
-                shorten(old_value, w / 2),
-                shorten(new_value, w / 2)
-            ),
-            Style::default().fg(theme.warn),
-        )),
+        } => {
+            let safe_key = sanitize_single_line(key);
+            let shown_old = mask_value_for_display(key, old_value, mask_mode);
+            let shown_new = mask_value_for_display(key, new_value, mask_mode);
+            Line::from(Span::styled(
+                format!(
+                    "~ {safe_key}: {} → {}",
+                    shorten(&shown_old, w / 2),
+                    shorten(&shown_new, w / 2)
+                ),
+                Style::default().fg(theme.warn),
+            ))
+        }
         EntryChange::Renamed {
             old_key,
             key,
@@ -57,7 +73,11 @@ fn change_line(change: &EntryChange, width: usize, theme: &Theme) -> Line<'stati
                 ""
             };
             Line::from(Span::styled(
-                format!("» {old_key} → {key}{suffix}"),
+                format!(
+                    "» {} → {}{suffix}",
+                    sanitize_single_line(old_key),
+                    sanitize_single_line(key)
+                ),
                 Style::default().fg(theme.accent),
             ))
         }
@@ -69,6 +89,7 @@ pub fn render_diff_confirm_modal(
     area: Rect,
     changes: &[EntryChange],
     restart_on_save: bool,
+    mask_mode: MaskMode,
     scroll: &mut usize,
     theme: &Theme,
 ) {
@@ -107,7 +128,7 @@ pub fn render_diff_confirm_modal(
     } else {
         let end = (offset + body_height).min(changes.len());
         for c in &changes[offset..end] {
-            lines.push(change_line(c, area.width as usize, theme));
+            lines.push(change_line(c, area.width as usize, mask_mode, theme));
         }
     }
     frame.render_widget(Paragraph::new(lines), chunks[0]);

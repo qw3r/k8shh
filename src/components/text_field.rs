@@ -45,9 +45,9 @@ impl TextFieldState {
             .unwrap_or(self.value.len())
     }
 
-    /// Insert pasted text at the cursor (single-line: strips `\r`/`\n`).
+    /// Insert pasted text at the cursor (single-line: strips control & BiDi chars).
     pub fn insert_str(&mut self, text: &str) -> TextFieldAction {
-        let cleaned: String = text.chars().filter(|&c| c != '\r' && c != '\n').collect();
+        let cleaned = crate::util::text::sanitize_paste(text, false);
         if cleaned.is_empty() {
             return TextFieldAction::None;
         }
@@ -246,28 +246,31 @@ impl TextFieldState {
 
     /// Render the text field as a styled `Line` with an inverse block at the cursor.
     pub fn render_line(&self, show_cursor: bool, max_width: usize) -> Line<'static> {
-        let chars: Vec<char> = self.value.chars().collect();
+        let sanitized = crate::util::text::sanitize_single_line(&self.value);
+        let chars: Vec<char> = sanitized.chars().collect();
+        let cursor = self.cursor.min(chars.len());
         if !show_cursor {
             let s: String = if chars.is_empty() {
                 " ".to_string()
             } else if max_width > 0 {
                 chars.into_iter().take(max_width).collect()
             } else {
-                self.value.clone()
+                sanitized
             };
             return Line::from(Span::raw(s));
         }
 
         let w = max_width.max(1);
-        let h_offset = if self.cursor > w.saturating_sub(1) {
-            self.cursor - (w - 1)
+        let h_offset = if cursor > w.saturating_sub(1) {
+            cursor - (w - 1)
         } else {
             0
         };
         let end = (h_offset + w).min(chars.len());
-        let local_col = self.cursor.saturating_sub(h_offset);
+        let local_col = cursor.saturating_sub(h_offset);
 
-        let before: String = chars[h_offset..h_offset + local_col.min(end - h_offset)]
+        let before: String = chars
+            [h_offset..h_offset + local_col.min(end.saturating_sub(h_offset))]
             .iter()
             .collect();
         let at_idx = h_offset + local_col;

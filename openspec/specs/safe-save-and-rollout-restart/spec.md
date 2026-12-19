@@ -30,12 +30,16 @@ Before writing to the cluster, the application SHALL display a `ConfirmSave` dif
 - **AND** `y`/`Enter` applies the patch, `Space`/`r` toggles restart, and `n`/`Esc` cancels
 
 ### Requirement: Minimal JSON Merge Patch
-The application MUST write only changed, added, renamed, or removed keys via a JSON merge patch (`stringData` for upserts, `data: { key: null }` for deletes and old rename keys).
+The application MUST write only changed, added, renamed, or removed keys via a JSON merge patch (`stringData` for text upserts, Base64 `data` for binary upserts, `data: { key: null }` for deletes/old rename keys) carrying `metadata.resourceVersion` when non-empty. A key MUST NEVER be simultaneously upserted and deleted in the same patch.
 
 #### Scenario: Patch writes only modified keys
 - **WHEN** a save is confirmed
-- **THEN** unchanged keys are omitted from the merge patch and removed keys emit `null` in `data`
+- **THEN** modified text entries go in `stringData`, modified binary entries are Base64-encoded in `data`, removed keys emit `null` in `data`, any key in `stringData` is stripped from `data` deletions, and `metadata.resourceVersion` is included on non-empty patches
 - **AND** the secret is re-read after a successful patch
+
+#### Scenario: Conflict returns reload guidance
+- **WHEN** the cluster responds with HTTP 409 Conflict
+- **THEN** the save fails with sticky error `"Conflict (409): secret was modified in the cluster since it was loaded — press r to reload."`
 
 ### Requirement: Dependent Deployment Discovery and Rolling Restart
 The application SHALL discover `apps/v1` Deployments in the secret's namespace that reference the secret and restart them sequentially via a strategic merge patch setting `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]`.

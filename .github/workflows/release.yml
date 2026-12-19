@@ -1,16 +1,48 @@
 name: release
 
-# Trigger by pushing a semver tag, e.g. `git tag v2.1.0 && git push --tags`
+# Trigger by pushing a semver tag, e.g. `git tag v3.1.2 && git push --tags`
 on:
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate semver tag matches Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid semver tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          cargo_ver=$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)
+          if [ "${GITHUB_REF_NAME#v}" != "$cargo_ver" ]; then
+            echo "Tag (${GITHUB_REF_NAME#v}) does not match Cargo.toml (${cargo_ver})" >&2
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Run tests, clippy, and fmt check
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+
   build:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -32,23 +64,19 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package tarball and checksum
         shell: bash
         run: |
+          set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           stage="k8shh-${version}-${{ matrix.target }}"
           mkdir -p "dist/${stage}"
           cp "target/${{ matrix.target }}/release/k8shh" "dist/${stage}/k8shh"
-          [ -f README.md ] && cp README.md "dist/${stage}/"
-          [ -f LICENSE ] && cp LICENSE "dist/${stage}/"
+          if [ -f README.md ]; then cp README.md "dist/${stage}/"; fi
+          if [ -f LICENSE ]; then cp LICENSE "dist/${stage}/"; fi
           tar -czf "dist/${stage}.tar.gz" -C dist "${stage}"
           rm -rf "dist/${stage}"
           if command -v sha256sum >/dev/null 2>&1; then
@@ -61,6 +89,7 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
         run: |
+          set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           deb_dir="dist/deb-root"
           deb_file="k8shh_${version}_amd64.deb"
@@ -96,6 +125,7 @@ jobs:
 
   package-arch:
     needs: build
+    permissions: {}
     runs-on: ubuntu-latest
     container:
       image: archlinux:base-devel
@@ -112,6 +142,7 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           tarball="k8shh-${version}-x86_64-unknown-linux-gnu.tar.gz"
+          (cd dist && sha256sum -c "${tarball}.sha256")
           sha_linux_x64=$(awk '{print $1}' "dist/${tarball}.sha256")
 
           useradd -m builder
@@ -152,7 +183,6 @@ jobs:
           cp "${pkg_file}" "dist/${pkg_base}"
           (cd dist && sha256sum "${pkg_base}" > "${pkg_base}.sha256")
 
-          # Generate release-ready PKGBUILD pointing to the GitHub Release URL
           cat > dist/PKGBUILD <<EOF
           pkgname=k8shh
           pkgver=${version}
@@ -189,24 +219,32 @@ jobs:
 
   release:
     needs: [build, package-arch]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
+      - name: Verify artifact checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          for f in *.sha256; do
+            sha256sum -c "$f"
+          done
+
       - name: Create draft GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
             dist/k8shh-*.tar.gz \
             dist/k8shh-*.tar.gz.sha256 \
             dist/k8shh_*.deb \
@@ -217,65 +255,3 @@ jobs:
             --draft \
             --generate-notes \
             --title "$GITHUB_REF_NAME"
-
-      - name: Update Homebrew formula and Arch PKGBUILD on the default branch
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          repo="${GITHUB_REPOSITORY}"
-          sha_mac_arm=$(awk '{print $1}' "dist/k8shh-${version}-aarch64-apple-darwin.tar.gz.sha256")
-          sha_mac_x64=$(awk '{print $1}' "dist/k8shh-${version}-x86_64-apple-darwin.tar.gz.sha256")
-          sha_linux_x64=$(awk '{print $1}' "dist/k8shh-${version}-x86_64-unknown-linux-gnu.tar.gz.sha256")
-
-          default_branch="${{ github.event.repository.default_branch }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin "$default_branch"
-          git checkout -B "$default_branch" "origin/$default_branch"
-
-          cat > Formula/k8shh.rb <<EOF
-          class K8shh < Formula
-            desc "Interactive Kubernetes secret editor (Ratatui TUI)"
-            homepage "https://github.com/${repo}"
-            version "${version}"
-            license "MIT"
-
-            on_macos do
-              on_arm do
-                url "https://github.com/${repo}/releases/download/v${version}/k8shh-${version}-aarch64-apple-darwin.tar.gz"
-                sha256 "${sha_mac_arm}"
-              end
-              on_intel do
-                url "https://github.com/${repo}/releases/download/v${version}/k8shh-${version}-x86_64-apple-darwin.tar.gz"
-                sha256 "${sha_mac_x64}"
-              end
-            end
-
-            on_linux do
-              on_intel do
-                url "https://github.com/${repo}/releases/download/v${version}/k8shh-${version}-x86_64-unknown-linux-gnu.tar.gz"
-                sha256 "${sha_linux_x64}"
-              end
-            end
-
-            def install
-              bin.install "k8shh"
-            end
-
-            test do
-              assert_match version.to_s, shell_output("#{bin}/k8shh --version")
-            end
-          end
-          EOF
-
-          mkdir -p packaging/arch
-          cp dist/PKGBUILD packaging/arch/PKGBUILD
-
-          git add Formula/k8shh.rb packaging/arch/PKGBUILD
-          if git diff --cached --quiet; then
-            echo "Packaging files already up to date."
-          else
-            git commit -m "packaging: update Homebrew formula and Arch PKGBUILD to ${GITHUB_REF_NAME}"
-            git push origin "$default_branch"
-          fi

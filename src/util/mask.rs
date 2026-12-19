@@ -4,7 +4,7 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MaskMode {
     /// Default: mask only sensitive keys (tokens, api_key, secrets), sensitive
-    /// JSON fields (e.g. `secret` in EscherKeyPools), and passwords in URLs.
+    /// JSON fields (e.g. `secret` in ESCHER_KEY_POOL), and passwords in URLs.
     #[default]
     Smart,
     /// Show all values in plaintext.
@@ -53,7 +53,14 @@ fn is_sensitive_name(name: &str) -> bool {
         "apikey",
         "password",
         "passwd",
+        "dbpass",
+        "pwd",
         "privatekey",
+        "tlskey",
+        "sshkey",
+        "rsakey",
+        "masterkey",
+        "clientkey",
         "accesskey",
         "signingkey",
         "encryptionkey",
@@ -62,9 +69,44 @@ fn is_sensitive_name(name: &str) -> bool {
         "passphrase",
         "bearer",
         "jwt",
+        "hmac",
         "stripekey",
+        "stripelivekey",
+        "stripetestkey",
     ];
     PATTERNS.iter().any(|p| norm.contains(p))
+}
+
+/// Detect common high-confidence secret value formats (PEM private keys, cloud/SaaS tokens)
+/// even when stored under a generic key name.
+fn value_looks_like_secret(val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "AKIA",
+        "ASIA",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xapp-",
+        "sk_live_",
+        "rk_live_",
+        "sk_test_",
+        "rk_test_",
+        "whsec_",
+        "AIza",
+        "Bearer ",
+        "Basic ",
+    ];
+    PREFIXES.iter().any(|p| trimmed.starts_with(p))
 }
 
 /// Mask the password portion of URL/connection strings like
@@ -124,15 +166,19 @@ fn mask_json_value(val: &mut Value, parent_sensitive: bool) {
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 let key_sensitive = is_sensitive_name(k);
+                let effective = parent_sensitive || key_sensitive;
                 match v {
                     Value::String(s) => {
-                        if key_sensitive && !s.is_empty() {
+                        if (effective || value_looks_like_secret(s)) && !s.is_empty() {
                             *s = SHORT_MASK.to_string();
                         } else if let Some(masked) = mask_connection_string(s) {
                             *s = masked;
                         }
                     }
-                    _ => mask_json_value(v, parent_sensitive || key_sensitive),
+                    Value::Number(_) | Value::Bool(_) if effective => {
+                        *v = Value::String(SHORT_MASK.to_string());
+                    }
+                    _ => mask_json_value(v, effective),
                 }
             }
         }
@@ -140,22 +186,28 @@ fn mask_json_value(val: &mut Value, parent_sensitive: bool) {
             for item in arr.iter_mut() {
                 match item {
                     Value::String(s) => {
-                        if parent_sensitive && !s.is_empty() {
+                        if (parent_sensitive || value_looks_like_secret(s)) && !s.is_empty() {
                             *s = SHORT_MASK.to_string();
                         } else if let Some(masked) = mask_connection_string(s) {
                             *s = masked;
                         }
+                    }
+                    Value::Number(_) | Value::Bool(_) if parent_sensitive => {
+                        *item = Value::String(SHORT_MASK.to_string());
                     }
                     _ => mask_json_value(item, parent_sensitive),
                 }
             }
         }
         Value::String(s) => {
-            if parent_sensitive && !s.is_empty() {
+            if (parent_sensitive || value_looks_like_secret(s)) && !s.is_empty() {
                 *s = SHORT_MASK.to_string();
             } else if let Some(masked) = mask_connection_string(s) {
                 *s = masked;
             }
+        }
+        Value::Number(_) | Value::Bool(_) if parent_sensitive => {
+            *val = Value::String(SHORT_MASK.to_string());
         }
         _ => {}
     }
@@ -176,7 +228,7 @@ pub fn mask_value_for_display(key: &str, value: &str, mode: MaskMode) -> String 
             }
 
             // 1. If it's a JSON object/array, selectively mask sensitive fields
-            //    (e.g. `secret` in EscherKeyPools) and connection strings inside JSON.
+            //    (e.g. `secret` in ESCHER_KEY_POOL) and connection strings inside JSON.
             let trimmed = value.trim();
             if (trimmed.starts_with('{') || trimmed.starts_with('['))
                 && let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed)
@@ -184,7 +236,7 @@ pub fn mask_value_for_display(key: &str, value: &str, mode: MaskMode) -> String 
                 let key_is_escher = normalize_name(key).contains("escher");
                 let key_is_sensitive = !key_is_escher && is_sensitive_name(key);
                 mask_json_value(&mut parsed, key_is_sensitive);
-                return serde_json::to_string(&parsed).unwrap_or_else(|_| value.to_string());
+                return serde_json::to_string(&parsed).unwrap_or_else(|_| MASK_STR.to_string());
             }
 
             // 2. Connection strings: keep host/user/db visible, mask only password.
@@ -192,8 +244,9 @@ pub fn mask_value_for_display(key: &str, value: &str, mode: MaskMode) -> String 
                 return masked;
             }
 
-            // 3. Sensitive env-var key names (tokens, api_key, secret, password, etc.).
-            if is_sensitive_name(key) {
+            // 3. Sensitive env-var key names or high-confidence secret value formats
+            //    (PEM private keys, AWS/GitHub/Slack/Stripe tokens, etc.).
+            if is_sensitive_name(key) || value_looks_like_secret(value) {
                 return MASK_STR.to_string();
             }
 
@@ -218,10 +271,11 @@ mod tests {
     }
 
     #[test]
-    fn smart_masks_escher_key_pools_secret_field_only() {
-        let raw = r#"[{"keyId":"app_v1","secret":"super_secret_123","acceptOnly":0}]"#;
-        let out = mask_value_for_display("ESCHER_KEY_POOLS", raw, MaskMode::Smart);
-        assert!(out.contains("app_v1"));
+    fn smart_masks_escher_key_pool_secret_field_only() {
+        let raw =
+            r#"[{"keyId":"billing_storefront_v1","secret":"super_secret_123","acceptOnly":0}]"#;
+        let out = mask_value_for_display("ESCHER_KEY_POOL", raw, MaskMode::Smart);
+        assert!(out.contains("billing_storefront_v1"));
         assert!(out.contains("\"secret\":\"••••\""));
         assert!(!out.contains("super_secret_123"));
     }

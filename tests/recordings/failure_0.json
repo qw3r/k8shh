@@ -62,5 +62,5 @@
       }
     }
   ],
-  "failure": "No-op Enter->Esc on key \"ESCHER_KEY_POOLS\" dirtied secret (before=Some(\"[{\\\"keyId\\\":\\\"app_v1\\\",\\\"secret\\\":\\\"escher_super_secret_key\\\",\\\"acceptOnly\\\":0}]\"), after=Some(\"[{\\\"acceptOnly\\\":0,\\\"keyId\\\":\\\"app_v1\\\",\\\"secret\\\":\\\"escher_super_secret_key\\\"}]\"))"
+  "failure": "No-op Enter->Esc on key \"ESCHER_KEY_POOL\" dirtied secret (before=Some(\"[{\\\"keyId\\\":\\\"billing_storefront_v1\\\",\\\"secret\\\":\\\"escher_super_secret_key\\\",\\\"acceptOnly\\\":0}]\"), after=Some(\"[{\\\"acceptOnly\\\":0,\\\"keyId\\\":\\\"billing_storefront_v1\\\",\\\"secret\\\":\\\"escher_super_secret_key\\\"}]\"))"
 }

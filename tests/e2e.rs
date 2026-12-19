@@ -273,12 +273,14 @@ async fn e2e_startup_smart_masking_and_search() {
     assert!(screen.contains("MOCK"));
     assert!(screen.contains("HIDE: smart"));
     assert!(screen.contains("storefront"));
-    // Smart masking hides API_KEY value, DB password, and Escher secret, while keeping plain config visible.
+    // Smart masking hides API_KEY value, DB password, and Escher secret, while keeping plain config & FLIPPER_* visible.
     assert!(screen.contains("staging"));
     assert!(screen.contains("postgres://app:••••@db.example.test:5432/appdb"));
     assert!(!screen.contains("ak_mock_9f8e7d6c5b4a"));
     assert!(!screen.contains("escher_super_secret_key"));
-    assert!(screen.contains("app_v1"));
+    assert!(screen.contains("billing_storefront_v1"));
+    assert!(screen.contains("*,-1042,-2088"));
+    assert!(screen.contains("[bin]"));
 
     // Option+H rotates Smart -> Reveal -> HideAll -> Smart
     h.alt('h').await;
@@ -303,7 +305,7 @@ async fn e2e_startup_smart_masking_and_search() {
     h.key(KeyCode::Enter).await;
     let filtered = h.screen_text();
     assert!(filtered.contains("LOG_LEVEL"));
-    assert!(filtered.contains("1/8"));
+    assert!(filtered.contains("1/10"));
     h.key(KeyCode::Esc).await;
     assert!(h.app.state.filter.is_empty());
 }
@@ -463,10 +465,7 @@ async fn e2e_backups_key_scoped_overall_diff_search_and_restore() {
     // 'b' opens key-scoped backup history for LOG_LEVEL
     h.key(KeyCode::Char('b')).await;
     assert_eq!(h.app.state.mode, Mode::BackupModal);
-    assert!(
-        h.screen_text()
-            .contains("Backups: storefront/LOG_LEVEL")
-    );
+    assert!(h.screen_text().contains("Backups: storefront/LOG_LEVEL"));
 
     // 'B' inside modal switches to overall backups
     h.key(KeyCode::Char('B')).await;

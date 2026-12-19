@@ -6,13 +6,17 @@ Defines companion `<secret>-backup` Secret discovery and JSON parsing, key-scope
 ## Requirements
 
 ### Requirement: Companion Backup Secret Discovery and Parsing
-The application SHALL load backup history from the companion Secret `<secret>-backup`'s `BACKUP` key in the same namespace and sort snapshots newest-first.
+The application SHALL load backup history from the companion Secret `<secret>-backup`'s `BACKUP` key in the same namespace, enforcing defensive name, size, and snapshot limits and sorting snapshots newest-first.
 
 #### Scenario: Missing or empty backup secret
-- **WHEN** `<secret>-backup` returns HTTP 404
+- **WHEN** `<secret>-backup` exceeds 253 characters or returns HTTP 404
 - **THEN** status reads `"No backup secret (<secret>-backup) found."` and the modal does not open
 - **WHEN** the `BACKUP` payload is empty
 - **THEN** status reads `"No backups stored in <secret>-backup."`
+- **WHEN** the `BACKUP` payload exceeds `16 MiB` (`16,777,216` bytes)
+- **THEN** an error rejects the oversized payload
+- **WHEN** the JSON array contains more than `500` snapshots
+- **THEN** only the newest `500` snapshots are retained
 
 #### Scenario: Timestamp parsing and value decoding
 - **WHEN** parsing each snapshot `{ backupTime, data }`
