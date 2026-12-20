@@ -6,15 +6,17 @@ on:
   release:
     types: [published]
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   update:
+    permissions:
+      contents: write
+      pull-requests: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -52,7 +54,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin "$DEFAULT_BRANCH"
-          git checkout -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
+          branch="packaging/${TAG_NAME}"
+          git checkout -B "$branch" "origin/$DEFAULT_BRANCH"
 
           cat > Formula/k8shh.rb <<EOF
           class K8shh < Formula
@@ -97,5 +100,13 @@ jobs:
             echo "Packaging files already up to date."
           else
             git commit -m "packaging: update Homebrew formula and Arch PKGBUILD to ${TAG_NAME}"
-            git push origin "$DEFAULT_BRANCH"
+            git push --force-with-lease origin "$branch"
+            if ! gh pr list --repo "$repo" --head "$branch" --state open --json number --jq 'length' | grep -qx '[1-9][0-9]*'; then
+              gh pr create \
+                --repo "$repo" \
+                --base "$DEFAULT_BRANCH" \
+                --head "$branch" \
+                --title "packaging: update Homebrew formula and Arch PKGBUILD to ${TAG_NAME}" \
+                --body "Automated packaging update for release ${TAG_NAME}."
+            fi
           fi
