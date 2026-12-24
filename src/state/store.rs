@@ -104,24 +104,69 @@ pub enum ModalSub {
     Edit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditExitTarget {
+    Name,
+    Value,
+    ValueModal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionMenuGroup {
+    Root,
+    File,
+    Secret,
+    Backups,
+    Entry,
+    View,
+}
+
 /// Overlay / editing state machine. Only the active mode consumes input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Browse,
+    ActionMenu {
+        group: ActionMenuGroup,
+    },
+    Resize,
     Filter,
-    Select { which: SelectKind },
-    EditName { entry_id: String },
-    EditValue { entry_id: String },
-    ValueModal { entry_id: String, sub: ModalSub },
+    Select {
+        which: SelectKind,
+    },
+    EditName {
+        entry_id: String,
+    },
+    EditValue {
+        entry_id: String,
+    },
+    ValueModal {
+        entry_id: String,
+        sub: ModalSub,
+    },
     ConfirmSave,
-    ConfirmDiscard { pending: PendingAction },
-    AuthError { message: String, retry: RetryAction },
-    RestartProgress { items: Vec<RestartItem> },
+    ConfirmDiscard {
+        pending: PendingAction,
+    },
+    ConfirmEditExit {
+        entry_id: String,
+        target: EditExitTarget,
+        old_text: String,
+        new_text: String,
+    },
+    AuthError {
+        message: String,
+        retry: RetryAction,
+    },
+    RestartProgress {
+        items: Vec<RestartItem>,
+    },
     ThemeSelect,
     BackupModal,
     ExportModal,
     ImportModal,
-    KeyDiff { entry_id: String },
+    KeyDiff {
+        entry_id: String,
+    },
     Help,
 }
 
@@ -224,6 +269,8 @@ pub enum Action {
     },
     SetFilter(String),
     OpenFilter,
+    OpenActionMenu(ActionMenuGroup),
+    OpenResize,
     SetViewportRows(usize),
     OpenSelect(SelectKind),
     OpenThemeSelect,
@@ -261,6 +308,12 @@ pub enum Action {
     },
     ResetEdits,
     RequestDiscard(PendingAction),
+    RequestEditExitConfirm {
+        entry_id: String,
+        target: EditExitTarget,
+        old_text: String,
+        new_text: String,
+    },
     ShowAuthError {
         message: String,
         retry: RetryAction,
@@ -379,6 +432,13 @@ pub fn reduce(state: &mut AppState, action: Action) {
         Action::OpenFilter => {
             state.focus_zone = FocusZone::List;
             state.mode = Mode::Filter;
+        }
+        Action::OpenActionMenu(group) => {
+            state.mode = Mode::ActionMenu { group };
+        }
+        Action::OpenResize => {
+            state.status = None;
+            state.mode = Mode::Resize;
         }
         Action::SetViewportRows(rows) => {
             state.viewport_rows = rows.max(1);
@@ -533,6 +593,19 @@ pub fn reduce(state: &mut AppState, action: Action) {
         Action::RequestDiscard(pending) => {
             state.mode = Mode::ConfirmDiscard { pending };
         }
+        Action::RequestEditExitConfirm {
+            entry_id,
+            target,
+            old_text,
+            new_text,
+        } => {
+            state.mode = Mode::ConfirmEditExit {
+                entry_id,
+                target,
+                old_text,
+                new_text,
+            };
+        }
         Action::ShowAuthError { message, retry } => {
             state.mode = Mode::AuthError { message, retry };
         }
@@ -601,7 +674,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
             state.mode = Mode::Browse;
             state.status = Some(Status {
                 kind: StatusKind::Info,
-                text: "Restored backup into working copy — press s to save.".to_string(),
+                text: "Restored backup into working copy — press Ctrl+S to save.".to_string(),
             });
         }
         Action::RestoreBackupKey { key, value } => match value {
@@ -637,7 +710,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 }
                 state.status = Some(Status {
                     kind: StatusKind::Info,
-                    text: format!("Staged key \"{key}\" from backup — press s to save."),
+                    text: format!("Staged key \"{key}\" from backup — press Ctrl+S to save."),
                 });
             }
             None => {
@@ -652,7 +725,9 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 }
                 state.status = Some(Status {
                     kind: StatusKind::Info,
-                    text: format!("Staged removal of \"{key}\" from backup — press s to save."),
+                    text: format!(
+                        "Staged removal of \"{key}\" from backup — press Ctrl+S to save."
+                    ),
                 });
             }
         },
@@ -707,7 +782,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 };
                 state.status = Some(Status {
                     kind: StatusKind::Info,
-                    text: format!("Imported {summary} — press s to save."),
+                    text: format!("Imported {summary} — press Ctrl+S to save."),
                 });
             } else {
                 state.mode = Mode::Browse;
@@ -1112,7 +1187,7 @@ mod tests {
         assert_eq!(c.original_key, None);
         assert_eq!(
             state.status.as_ref().unwrap().text,
-            "Imported 1 added, 1 updated — press s to save."
+            "Imported 1 added, 1 updated — press Ctrl+S to save."
         );
 
         // Single undo reverts entire merge

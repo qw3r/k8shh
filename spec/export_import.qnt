@@ -4,18 +4,22 @@
 // Models:
 //   - Minimal CLI surface: -v/--version, -h/--help, --mock, bare non-TTY guard,
 //     and rejection of removed headless export/import subcommands (no YAML)
-//   - Keybindings in Browse mode:
-//     - `E` (`Shift+E`) opens `ExportModal`
-//     - `I` (`Shift+I`) opens `ImportModal` (plain ASCII uppercase key; no Kitty keyboard enhancement required, never collides with `Tab` or `Ctrl+E`)
+//   - Keybindings via k9s-style `:` Action Menu in Browse mode:
+//     - `:` opens `ActionMenuRoot`
+//     - `f` in `ActionMenuRoot` enters `ActionMenuFile`
+//     - `e` in `ActionMenuFile` opens `ExportModal` (`: f e`)
+//     - `i` in `ActionMenuFile` opens `ImportModal` (`: f i`)
+//     - `Bksp` in `ActionMenuFile` returns to `ActionMenuRoot`; `Esc` (or `Bksp` in root) returns to `Browse`
+//     - Avoids `Ctrl+E` end-of-line, `Ctrl+I`/`Tab` (`0x09`), macOS dead keys `⌥e`/`⌥i`, and bare ANSI CSI split traps `B`/`H`/`[`
 //     - `Tab` remains `toggleFocusZone` (never hijacked for Import)
-//   - Export modal (`E` / `Shift+E` in Browse, Toolbar or List):
+//   - Export modal (`: f e` in Browse, Toolbar or List):
 //     - Exports current draft `entries` (including unsaved edits)
 //     - Format: `FmtJson` (default, lossless text+binary) or `FmtDotenv` (skips binary with notice)
 //     - Filename prompt with validation (blank path, directory path, blank/duplicate keys)
 //     - Overwrite confirmation when target file already exists (`y`/`Enter` overwrites, `n`/`Esc` cancels)
 //     - Live non-blocking git-ignore warning when inside a git repo and target is unignored
 //     - Never modifies cluster, draft entries, original baseline, or undo/redo stacks
-//   - Import modal (`I` / `Shift+I` in Browse, Toolbar or List):
+//   - Import modal (`: f i` in Browse, Toolbar or List):
 //     - Filename prompt with directory autocomplete dropdown (filter, Up/Down, Tab complete, Enter descend)
 //       covering directories, `.json`, and `.env` / `.env.*` files
 //     - Format detection (`.json` vs `.env` / `.env.*`)
@@ -107,10 +111,23 @@ module export_import {
 
   type FocusZone = ToolbarZone | EntriesList
 
-  type LastKey = KeyNone | KeyTab | KeyUpperE | KeyUpperI
+  type LastKey =
+    | KeyNone
+    | KeyTab
+    | KeyColon
+    | KeyMenuF
+    | KeyMenuE
+    | KeyMenuI
+    | KeyCtrlE
+    | KeyCtrlI
+    | KeyBareB
+    | KeyBareH
+    | KeyBareLBracket
 
   type Mode =
     | Browse
+    | ActionMenuRoot
+    | ActionMenuFile
     | ExportModal
     | ExportConfirmOverwrite
     | ImportModal
@@ -858,11 +875,225 @@ module export_import {
     }
   }
 
-  // ── Export modal (`E` / `Shift+E` in Browse mode) ─────────────────────────
+  // ── `:` Action Menu (`: f e` Export, `: f i` Import) ──────────────────────
+
+  action openActionMenu = all {
+    cliPhase == CliRunningTui,
+    mode == Browse,
+    mode' = ActionMenuRoot,
+    cliCmd' = cliCmd,
+    cliPhase' = cliPhase,
+    stdoutHasTty' = stdoutHasTty,
+    mockFlag' = mockFlag,
+    hasSecret' = hasSecret,
+    clusterSecret' = clusterSecret,
+    original' = original,
+    entries' = entries,
+    nextId' = nextId,
+    undoStack' = undoStack,
+    redoStack' = redoStack,
+    filterActive' = filterActive,
+    focusZone' = focusZone,
+    selectedIndex' = selectedIndex,
+    statusMsg' = statusMsg,
+    files' = files,
+    exportFormat' = exportFormat,
+    exportPath' = exportPath,
+    exportError' = exportError,
+    gitWarning' = gitWarning,
+    exportDotenvBinaryNotice' = exportDotenvBinaryNotice,
+    exportSkippedCount' = exportSkippedCount,
+    lastExportedPath' = lastExportedPath,
+    lastExportedSourceEntries' = lastExportedSourceEntries,
+    lastExportedFormat' = lastExportedFormat,
+    lastExportWriteWasOverwrite' = false,
+    lastExportTargetExistedBefore' = false,
+    importPath' = importPath,
+    importError' = importError,
+    acSuggestions' = acSuggestions,
+    acHighlight' = acHighlight,
+    lastImportedMap' = lastImportedMap,
+    lastImportFormat' = lastImportFormat,
+    lastImportWasJsonRoundTrip' = false,
+    lastImportWasDotenvRoundTrip' = false,
+    preImportEntries' = preImportEntries,
+    undoPushedByImport' = false,
+    lastStepWasUndoAfterImport' = false,
+    lastStepKind' = StepUi,
+    entriesBefore' = entries,
+    originalBefore' = original,
+    undoStackBefore' = undoStack,
+    redoStackBefore' = redoStack,
+    clusterSecretBefore' = clusterSecret,
+    keyboardEnhanced' = keyboardEnhanced,
+    lastKey' = KeyColon,
+    focusZoneBefore' = focusZone
+  }
+
+  action actionMenuSelectFile = all {
+    cliPhase == CliRunningTui,
+    mode == ActionMenuRoot,
+    mode' = ActionMenuFile,
+    cliCmd' = cliCmd,
+    cliPhase' = cliPhase,
+    stdoutHasTty' = stdoutHasTty,
+    mockFlag' = mockFlag,
+    hasSecret' = hasSecret,
+    clusterSecret' = clusterSecret,
+    original' = original,
+    entries' = entries,
+    nextId' = nextId,
+    undoStack' = undoStack,
+    redoStack' = redoStack,
+    filterActive' = filterActive,
+    focusZone' = focusZone,
+    selectedIndex' = selectedIndex,
+    statusMsg' = statusMsg,
+    files' = files,
+    exportFormat' = exportFormat,
+    exportPath' = exportPath,
+    exportError' = exportError,
+    gitWarning' = gitWarning,
+    exportDotenvBinaryNotice' = exportDotenvBinaryNotice,
+    exportSkippedCount' = exportSkippedCount,
+    lastExportedPath' = lastExportedPath,
+    lastExportedSourceEntries' = lastExportedSourceEntries,
+    lastExportedFormat' = lastExportedFormat,
+    lastExportWriteWasOverwrite' = false,
+    lastExportTargetExistedBefore' = false,
+    importPath' = importPath,
+    importError' = importError,
+    acSuggestions' = acSuggestions,
+    acHighlight' = acHighlight,
+    lastImportedMap' = lastImportedMap,
+    lastImportFormat' = lastImportFormat,
+    lastImportWasJsonRoundTrip' = false,
+    lastImportWasDotenvRoundTrip' = false,
+    preImportEntries' = preImportEntries,
+    undoPushedByImport' = false,
+    lastStepWasUndoAfterImport' = false,
+    lastStepKind' = StepUi,
+    entriesBefore' = entries,
+    originalBefore' = original,
+    undoStackBefore' = undoStack,
+    redoStackBefore' = redoStack,
+    clusterSecretBefore' = clusterSecret,
+    keyboardEnhanced' = keyboardEnhanced,
+    lastKey' = KeyMenuF,
+    focusZoneBefore' = focusZone
+  }
+
+  action actionMenuBack = all {
+    cliPhase == CliRunningTui,
+    mode == ActionMenuFile,
+    mode' = ActionMenuRoot,
+    cliCmd' = cliCmd,
+    cliPhase' = cliPhase,
+    stdoutHasTty' = stdoutHasTty,
+    mockFlag' = mockFlag,
+    hasSecret' = hasSecret,
+    clusterSecret' = clusterSecret,
+    original' = original,
+    entries' = entries,
+    nextId' = nextId,
+    undoStack' = undoStack,
+    redoStack' = redoStack,
+    filterActive' = filterActive,
+    focusZone' = focusZone,
+    selectedIndex' = selectedIndex,
+    statusMsg' = statusMsg,
+    files' = files,
+    exportFormat' = exportFormat,
+    exportPath' = exportPath,
+    exportError' = exportError,
+    gitWarning' = gitWarning,
+    exportDotenvBinaryNotice' = exportDotenvBinaryNotice,
+    exportSkippedCount' = exportSkippedCount,
+    lastExportedPath' = lastExportedPath,
+    lastExportedSourceEntries' = lastExportedSourceEntries,
+    lastExportedFormat' = lastExportedFormat,
+    lastExportWriteWasOverwrite' = false,
+    lastExportTargetExistedBefore' = false,
+    importPath' = importPath,
+    importError' = importError,
+    acSuggestions' = acSuggestions,
+    acHighlight' = acHighlight,
+    lastImportedMap' = lastImportedMap,
+    lastImportFormat' = lastImportFormat,
+    lastImportWasJsonRoundTrip' = false,
+    lastImportWasDotenvRoundTrip' = false,
+    preImportEntries' = preImportEntries,
+    undoPushedByImport' = false,
+    lastStepWasUndoAfterImport' = false,
+    lastStepKind' = StepUi,
+    entriesBefore' = entries,
+    originalBefore' = original,
+    undoStackBefore' = undoStack,
+    redoStackBefore' = redoStack,
+    clusterSecretBefore' = clusterSecret,
+    keyboardEnhanced' = keyboardEnhanced,
+    lastKey' = KeyNone,
+    focusZoneBefore' = focusZone
+  }
+
+  action actionMenuCancel = all {
+    cliPhase == CliRunningTui,
+    mode == ActionMenuRoot or mode == ActionMenuFile,
+    mode' = Browse,
+    cliCmd' = cliCmd,
+    cliPhase' = cliPhase,
+    stdoutHasTty' = stdoutHasTty,
+    mockFlag' = mockFlag,
+    hasSecret' = hasSecret,
+    clusterSecret' = clusterSecret,
+    original' = original,
+    entries' = entries,
+    nextId' = nextId,
+    undoStack' = undoStack,
+    redoStack' = redoStack,
+    filterActive' = filterActive,
+    focusZone' = focusZone,
+    selectedIndex' = selectedIndex,
+    statusMsg' = statusMsg,
+    files' = files,
+    exportFormat' = exportFormat,
+    exportPath' = exportPath,
+    exportError' = exportError,
+    gitWarning' = gitWarning,
+    exportDotenvBinaryNotice' = exportDotenvBinaryNotice,
+    exportSkippedCount' = exportSkippedCount,
+    lastExportedPath' = lastExportedPath,
+    lastExportedSourceEntries' = lastExportedSourceEntries,
+    lastExportedFormat' = lastExportedFormat,
+    lastExportWriteWasOverwrite' = false,
+    lastExportTargetExistedBefore' = false,
+    importPath' = importPath,
+    importError' = importError,
+    acSuggestions' = acSuggestions,
+    acHighlight' = acHighlight,
+    lastImportedMap' = lastImportedMap,
+    lastImportFormat' = lastImportFormat,
+    lastImportWasJsonRoundTrip' = false,
+    lastImportWasDotenvRoundTrip' = false,
+    preImportEntries' = preImportEntries,
+    undoPushedByImport' = false,
+    lastStepWasUndoAfterImport' = false,
+    lastStepKind' = StepUi,
+    entriesBefore' = entries,
+    originalBefore' = original,
+    undoStackBefore' = undoStack,
+    redoStackBefore' = redoStack,
+    clusterSecretBefore' = clusterSecret,
+    keyboardEnhanced' = keyboardEnhanced,
+    lastKey' = KeyNone,
+    focusZoneBefore' = focusZone
+  }
+
+  // ── Export modal (`: f e` in ActionMenuFile) ──────────────────────────────
 
   action openExportModal = all {
     cliPhase == CliRunningTui,
-    mode == Browse,
+    mode == ActionMenuFile,
     if (not(hasSecret)) all {
       mode' = Browse,
       statusMsg' = "No secret loaded to export.",
@@ -923,7 +1154,7 @@ module export_import {
     redoStackBefore' = redoStack,
     clusterSecretBefore' = clusterSecret,
     keyboardEnhanced' = keyboardEnhanced,
-    lastKey' = KeyUpperE,
+    lastKey' = KeyMenuE,
     focusZoneBefore' = focusZone
   }
 
@@ -1307,13 +1538,13 @@ module export_import {
     focusZoneBefore' = focusZone
   }
 
-  // ── Import modal (`I` / `Shift+I` in Browse mode) ─────────────────────────
-  // Uppercase `I` is plain ASCII in all terminals: no keyboard enhancement guard required,
-  // and never collides with `Tab` (0x09) or `Ctrl+E` (end-of-line).
+  // ── Import modal (`: f i` in ActionMenuFile) ──────────────────────────────
+  // Using `: f i` avoids `Ctrl+E` (end-of-line), `Ctrl+I`/`Tab` (0x09), macOS
+  // Option dead keys (`⌥e`/`⌥i`), and bare ANSI CSI split traps (`B`/`H`/`[`).
 
   action openImportModal = all {
     cliPhase == CliRunningTui,
-    mode == Browse,
+    mode == ActionMenuFile,
     if (not(hasSecret)) all {
       mode' = Browse,
       statusMsg' = "No secret loaded to import into.",
@@ -1369,7 +1600,7 @@ module export_import {
     redoStackBefore' = redoStack,
     clusterSecretBefore' = clusterSecret,
     keyboardEnhanced' = keyboardEnhanced,
-    lastKey' = KeyUpperI,
+    lastKey' = KeyMenuI,
     focusZoneBefore' = focusZone
   }
 
@@ -2201,6 +2432,10 @@ module export_import {
     cliLaunchTui,
     toggleFocusZone,
     editDraftTextValue,
+    openActionMenu,
+    actionMenuSelectFile,
+    actionMenuBack,
+    actionMenuCancel,
     openExportModal,
     exportToggleFormat,
     exportSetPath,
@@ -2378,23 +2613,40 @@ module export_import {
       mode == Browse and focusZone != focusZoneBefore
     )
 
-  // 21. `E` (Shift+E) and `I` (Shift+I) are distinct plain ASCII uppercase keys
-  //     (no Kitty keyboard enhancement required, no collision with `Tab` or `Ctrl+E`),
-  //     open their respective modals when a secret is loaded, and never toggle focus zone.
-  val invUpperEIPlainDistinctKeys: bool =
-    (lastKey == KeyUpperE implies (
+  // 21. The `:` -> `f` -> `e`/`i` Action Menu keys are distinct from `Tab` and
+  //     from shell/readline/macOS-dead-key and ANSI CSI split traps (`Ctrl+E`,
+  //     `Ctrl+I`, bare `B`, `H`, `[`), never toggle focus zone, and transition
+  //     through ActionMenuRoot -> ActionMenuFile -> ExportModal/ImportModal
+  //     (falling back to Browse with status when no secret is loaded).
+  val invColonFileMenuDistinctKeys: bool = {
+    val reservedTrapKeys: Set[LastKey] = Set(
+      KeyTab,
+      KeyCtrlE,
+      KeyCtrlI,
+      KeyBareB,
+      KeyBareH,
+      KeyBareLBracket
+    )
+    val menuKeys: Set[LastKey] = Set(KeyColon, KeyMenuF, KeyMenuE, KeyMenuI)
+    (lastKey == KeyColon implies (
+      focusZone == focusZoneBefore and mode == ActionMenuRoot
+    ))
+    and (lastKey == KeyMenuF implies (
+      focusZone == focusZoneBefore and mode == ActionMenuFile
+    ))
+    and (lastKey == KeyMenuE implies (
       focusZone == focusZoneBefore
       and (hasSecret implies mode == ExportModal)
       and (not(hasSecret) implies mode == Browse)
     ))
-    and (lastKey == KeyUpperI implies (
+    and (lastKey == KeyMenuI implies (
       focusZone == focusZoneBefore
       and (hasSecret implies mode == ImportModal)
       and (not(hasSecret) implies mode == Browse)
     ))
-    and (KeyUpperE != KeyUpperI)
-    and (KeyUpperE != KeyTab)
-    and (KeyUpperI != KeyTab)
+    and (menuKeys.size() == 4)
+    and menuKeys.forall(k => not(reservedTrapKeys.contains(k)))
+  }
 
   // 22. Undoing immediately after a changing import restores the exact pre-import draft.
   val invUndoRevertsImportExactly: bool =
@@ -2439,7 +2691,7 @@ module export_import {
     invDotenvImportPreservesBinaryKeys,
     invImportFormatMatchesDetection,
     invTabTogglesFocusNeverImport,
-    invUpperEIPlainDistinctKeys,
+    invColonFileMenuDistinctKeys,
     invUndoRevertsImportExactly,
     invUniqueEntryIds,
     invEntriesSortedByKey,

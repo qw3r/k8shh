@@ -97,6 +97,11 @@ impl Harness {
             .await;
     }
 
+    async fn alt(&mut self, ch: char) {
+        self.press(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT))
+            .await;
+    }
+
     async fn clear_and_type(&mut self, text: &str) {
         self.ctrl('a').await;
         self.ctrl('k').await;
@@ -106,7 +111,7 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn shift_e_and_shift_i_open_modals_in_both_zones_and_tab_still_toggles_focus() {
+async fn ctrl_o_and_ctrl_g_open_modals_in_both_zones_and_tab_still_toggles_focus() {
     let mut h = Harness::new(100, 30).await;
     assert_eq!(h.app.state.focus_zone, FocusZone::Toolbar);
 
@@ -116,32 +121,46 @@ async fn shift_e_and_shift_i_open_modals_in_both_zones_and_tab_still_toggles_foc
     h.key(KeyCode::Tab).await;
     assert_eq!(h.app.state.focus_zone, FocusZone::Toolbar);
 
-    // Ctrl+E, Ctrl+I, Alt+E, Alt+I, and lowercase e/i do NOT open Export/Import modals
+    // Bare E/I, Shift+E/I, Ctrl+E/I/O/G, Alt+E/I/o/g do NOT open Export/Import modals
     h.ctrl('e').await;
     assert_eq!(h.app.state.mode, Mode::Browse);
     h.ctrl('i').await;
     assert_eq!(h.app.state.mode, Mode::Browse);
-    h.press(KeyEvent::new(KeyCode::Char('E'), KeyModifiers::ALT))
-        .await;
+    h.ctrl('o').await;
     assert_eq!(h.app.state.mode, Mode::Browse);
-    h.press(KeyEvent::new(KeyCode::Char('I'), KeyModifiers::ALT))
-        .await;
+    h.ctrl('g').await;
+    assert_eq!(h.app.state.mode, Mode::Browse);
+    h.shift('E').await;
+    assert_eq!(h.app.state.mode, Mode::Browse);
+    h.shift('I').await;
+    assert_eq!(h.app.state.mode, Mode::Browse);
+    h.key(KeyCode::Char('E')).await;
+    assert_eq!(h.app.state.mode, Mode::Browse);
+    h.key(KeyCode::Char('I')).await;
+    assert_eq!(h.app.state.mode, Mode::Browse);
+    h.alt('o').await;
+    assert_eq!(h.app.state.mode, Mode::Browse);
+    h.alt('g').await;
     assert_eq!(h.app.state.mode, Mode::Browse);
     h.key(KeyCode::Char('e')).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
     h.key(KeyCode::Char('i')).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
 
-    // Shift+E in Toolbar opens ExportModal
-    h.shift('E').await;
+    // `: f e` in Toolbar opens ExportModal
+    for ch in [':', 'f', 'e'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     assert_eq!(h.app.state.mode, Mode::ExportModal);
     assert!(h.screen().contains("EXPORT"));
     assert!(h.screen().contains("storefront.json"));
     h.key(KeyCode::Esc).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
 
-    // Shift+I in Toolbar opens ImportModal
-    h.shift('I').await;
+    // `: f i` in Toolbar opens ImportModal
+    for ch in [':', 'f', 'i'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     assert_eq!(h.app.state.mode, Mode::ImportModal);
     assert!(h.screen().contains("IMPORT"));
     h.key(KeyCode::Esc).await;
@@ -151,30 +170,32 @@ async fn shift_e_and_shift_i_open_modals_in_both_zones_and_tab_still_toggles_foc
     h.key(KeyCode::Tab).await;
     assert_eq!(h.app.state.focus_zone, FocusZone::List);
 
-    // Uppercase 'E' with KeyModifiers::NONE in List opens ExportModal
-    h.key(KeyCode::Char('E')).await;
+    // `: f e` in List opens ExportModal
+    for ch in [':', 'f', 'e'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     assert_eq!(h.app.state.mode, Mode::ExportModal);
     h.key(KeyCode::Esc).await;
 
-    // Uppercase 'I' with KeyModifiers::NONE in List opens ImportModal
-    h.key(KeyCode::Char('I')).await;
+    // `: f i` in List opens ImportModal
+    for ch in [':', 'f', 'i'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     assert_eq!(h.app.state.mode, Mode::ImportModal);
     h.key(KeyCode::Esc).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
 }
 
 #[tokio::test]
-async fn browse_status_bar_shows_export_and_import_hints() {
-    let mut h = Harness::new(160, 30).await;
+async fn browse_status_bar_shows_action_menu_hint() {
+    let mut h = Harness::new(180, 30).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
     assert_eq!(h.app.state.focus_zone, FocusZone::Toolbar);
-    assert!(h.screen().contains("[E] export"));
-    assert!(h.screen().contains("[I] import"));
+    assert!(h.screen().contains("[:] actions"));
 
     h.key(KeyCode::Tab).await;
     assert_eq!(h.app.state.focus_zone, FocusZone::List);
-    assert!(h.screen().contains("[E] export"));
-    assert!(h.screen().contains("[I] import"));
+    assert!(h.screen().contains("[:] actions"));
 }
 
 #[tokio::test]
@@ -183,14 +204,18 @@ async fn no_secret_guards_block_export_and_import_modals() {
     reduce(&mut h.app.state, Action::ClearSecret);
     h.draw();
 
-    h.shift('E').await;
+    for ch in [':', 'f', 'e'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     assert_eq!(h.app.state.mode, Mode::Browse);
     assert_eq!(
         h.app.state.status.as_ref().unwrap().text,
         "No secret loaded to export."
     );
 
-    h.shift('I').await;
+    for ch in [':', 'f', 'i'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     assert_eq!(h.app.state.mode, Mode::Browse);
     assert_eq!(
         h.app.state.status.as_ref().unwrap().text,
@@ -210,7 +235,9 @@ async fn export_format_toggle_swaps_extension_and_shows_binary_skip_notice() {
         raw_bytes: Some(vec![0, 1, 2]),
     });
 
-    h.shift('E').await;
+    for ch in [':', 'f', 'e'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     assert!(h.screen().contains("storefront.json"));
     assert!(!h.screen().contains("binary key(s) skipped"));
 
@@ -256,7 +283,9 @@ async fn export_overwrite_confirm_and_decline() {
     fs::write(&target, "ORIGINAL").unwrap();
 
     let mut h = Harness::new(100, 30).await;
-    h.shift('E').await;
+    for ch in [':', 'f', 'e'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     h.clear_and_type(target.to_str().unwrap()).await;
 
     // Submitting existing file shows overwrite prompt
@@ -303,7 +332,9 @@ async fn export_displays_live_git_ignore_warning_in_temp_repo() {
     let ignored = dir.path().join("ignored.json");
 
     let mut h = Harness::new(100, 30).await;
-    h.shift('E').await;
+    for ch in [':', 'f', 'e'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
 
     h.clear_and_type(unignored.to_str().unwrap()).await;
     assert!(
@@ -328,7 +359,9 @@ async fn import_autocomplete_navigation_tab_complete_and_directory_descent() {
     fs::write(sub.join("b.env"), "B_KEY=2\n").unwrap();
 
     let mut h = Harness::new(100, 30).await;
-    h.shift('I').await;
+    for ch in [':', 'f', 'i'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     assert_eq!(h.app.state.mode, Mode::ImportModal);
 
     // Typing directory path without trailing slash and pressing Enter descends into it
@@ -377,7 +410,9 @@ async fn import_json_and_dotenv_merge_undo_redo_and_preserve_binary() {
         r#"{"stringData":{"IMPORTED_JSON":"hello-json"}}"#,
     )
     .unwrap();
-    h.shift('I').await;
+    for ch in [':', 'f', 'i'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     h.clear_and_type(json_path.to_str().unwrap()).await;
     h.key(KeyCode::Enter).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
@@ -399,7 +434,9 @@ async fn import_json_and_dotenv_merge_undo_redo_and_preserve_binary() {
 
     // Import .env adding IMPORTED_ENV while preserving binary RAW_BIN
     fs::write(&dotenv_path, "IMPORTED_ENV='line1\nline2'\n").unwrap();
-    h.shift('I').await;
+    for ch in [':', 'f', 'i'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     h.clear_and_type(dotenv_path.to_str().unwrap()).await;
     h.key(KeyCode::Enter).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
@@ -419,7 +456,9 @@ async fn import_json_and_dotenv_merge_undo_redo_and_preserve_binary() {
     );
 
     // Re-importing the exact same .env is a no-op
-    h.shift('I').await;
+    for ch in [':', 'f', 'i'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     h.clear_and_type(dotenv_path.to_str().unwrap()).await;
     h.key(KeyCode::Enter).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
@@ -429,7 +468,9 @@ async fn import_json_and_dotenv_merge_undo_redo_and_preserve_binary() {
     );
 
     // Inline error on missing file stays in ImportModal
-    h.shift('I').await;
+    for ch in [':', 'f', 'i'] {
+        h.key(KeyCode::Char(ch)).await;
+    }
     let missing = dir.path().join("does-not-exist.json");
     h.clear_and_type(missing.to_str().unwrap()).await;
     h.key(KeyCode::Enter).await;
