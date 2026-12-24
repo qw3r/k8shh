@@ -4,7 +4,7 @@ use chrono::{SecondsFormat, Utc};
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::{Namespace, Secret};
 use kube::api::{ListParams, Patch, PatchParams};
-use kube::config::{KubeConfigOptions, Kubeconfig};
+use kube::config::{ExecInteractiveMode, KubeConfigOptions, Kubeconfig};
 use kube::{Api, Client, Config};
 use serde_json::json;
 
@@ -121,8 +121,11 @@ impl K8sClient {
                     context: Some(name.to_string()),
                     ..Default::default()
                 };
-                let mut client_config =
-                    Config::from_custom_kubeconfig((**kubeconfig).clone(), &options).await?;
+                let mut client_config = Config::from_custom_kubeconfig(
+                    non_interactive_kubeconfig(kubeconfig),
+                    &options,
+                )
+                .await?;
                 client_config.read_timeout = Some(std::time::Duration::from_secs(30));
                 let new_client = Client::try_from(client_config)?;
                 *current_context = name.to_string();
@@ -494,6 +497,21 @@ pub fn describe_error(err: &anyhow::Error) -> String {
     crate::util::text::sanitize_single_line(&redact_url_credentials(&format!("{err:#}")))
 }
 
+/// Return a copy of `kubeconfig` with every exec auth plugin forced to
+/// `interactiveMode: Never` so `kube-client` pipes stderr/stdin instead of
+/// inheriting the terminal and corrupting the TUI alternate screen.
+fn non_interactive_kubeconfig(kubeconfig: &Kubeconfig) -> Kubeconfig {
+    let mut cloned = kubeconfig.clone();
+    for named_auth in &mut cloned.auth_infos {
+        if let Some(auth_info) = named_auth.auth_info.as_mut()
+            && let Some(exec) = auth_info.exec.as_mut()
+        {
+            exec.interactive_mode = Some(ExecInteractiveMode::Never);
+        }
+    }
+    cloned
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,5 +569,88 @@ mod tests {
             .expect("should build kube::Client with rustls-tls");
         assert!(client.is_connected());
         assert_eq!(client.get_current_context(), "dev");
+    }
+
+    #[test]
+    fn non_interactive_kubeconfig_forces_exec_never() {
+        use kube::config::{AuthInfo, ExecConfig, NamedAuthInfo};
+
+        let mut kc = sample_kubeconfig(Some("dev"));
+        kc.auth_infos = vec![
+            NamedAuthInfo {
+                name: "gke-if-available".to_string(),
+                auth_info: Some(AuthInfo {
+                    exec: Some(ExecConfig {
+                        command: Some("gke-gcloud-auth-plugin".to_string()),
+                        interactive_mode: Some(ExecInteractiveMode::IfAvailable),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            NamedAuthInfo {
+                name: "gke-always".to_string(),
+                auth_info: Some(AuthInfo {
+                    exec: Some(ExecConfig {
+                        command: Some("gke-gcloud-auth-plugin".to_string()),
+                        interactive_mode: Some(ExecInteractiveMode::Always),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            NamedAuthInfo {
+                name: "gke-none".to_string(),
+                auth_info: Some(AuthInfo {
+                    exec: Some(ExecConfig {
+                        command: Some("gke-gcloud-auth-plugin".to_string()),
+                        interactive_mode: None,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            NamedAuthInfo {
+                name: "static-token".to_string(),
+                auth_info: Some(AuthInfo::default()),
+                ..Default::default()
+            },
+        ];
+
+        let sanitized = non_interactive_kubeconfig(&kc);
+        for name in ["gke-if-available", "gke-always", "gke-none"] {
+            let mode = sanitized
+                .auth_infos
+                .iter()
+                .find(|a| a.name == name)
+                .and_then(|a| a.auth_info.as_ref())
+                .and_then(|i| i.exec.as_ref())
+                .and_then(|e| e.interactive_mode.clone());
+            assert_eq!(
+                mode,
+                Some(ExecInteractiveMode::Never),
+                "expected interactiveMode=Never for {name}"
+            );
+        }
+        let static_exec = sanitized
+            .auth_infos
+            .iter()
+            .find(|a| a.name == "static-token")
+            .and_then(|a| a.auth_info.as_ref())
+            .and_then(|i| i.exec.as_ref());
+        assert!(static_exec.is_none());
+    }
+
+    #[test]
+    fn auth_error_detection_and_sanitization() {
+        let exec_err = anyhow::anyhow!(
+            "exec plugin gke-gcloud-auth-plugin failed:\nERROR: (gcloud.auth.print-access-token) You do not currently have an active account selected."
+        );
+        assert!(is_auth_error(&exec_err));
+        let described = describe_error(&exec_err);
+        assert!(!described.contains('\n'));
     }
 }

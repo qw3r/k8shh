@@ -76,6 +76,32 @@ impl K8sErr {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum AuthErrorButton {
+    #[default]
+    SignIn,
+    Retry,
+    Cancel,
+}
+
+impl AuthErrorButton {
+    fn next(self) -> Self {
+        match self {
+            Self::SignIn => Self::Retry,
+            Self::Retry => Self::Cancel,
+            Self::Cancel => Self::SignIn,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::SignIn => Self::Cancel,
+            Self::Retry => Self::SignIn,
+            Self::Cancel => Self::Retry,
+        }
+    }
+}
+
 pub enum AppEvent {
     InitDone {
         client: Arc<Mutex<K8sClient>>,
@@ -146,6 +172,8 @@ pub struct App {
     confirm_save_focus_preview: bool,
     key_diff_scroll: usize,
     help_scroll: usize,
+    auth_error_focus: AuthErrorButton,
+    needs_clear: bool,
     loading_ops: usize,
     load_generation: u64,
 }
@@ -196,6 +224,8 @@ impl App {
             confirm_save_focus_preview: false,
             key_diff_scroll: 0,
             help_scroll: 0,
+            auth_error_focus: AuthErrorButton::SignIn,
+            needs_clear: false,
             loading_ops: 1,
             load_generation: 0,
         }
@@ -323,6 +353,8 @@ impl App {
 
     fn set_auth_or_error(&mut self, err: K8sErr, retry: RetryAction) {
         if err.is_auth {
+            self.auth_error_focus = AuthErrorButton::SignIn;
+            self.needs_clear = true;
             self.dispatch(Action::ShowAuthError {
                 message: err.message,
                 retry,
@@ -1021,6 +1053,7 @@ impl App {
             LeaveAlternateScreen
         );
         println!("\nRunning: gcloud auth login\n");
+        let _ = io::Write::flush(&mut io::stdout());
 
         let status = std::process::Command::new("gcloud")
             .args(["auth", "login"])
@@ -1636,12 +1669,27 @@ impl App {
             },
             Mode::AuthError { retry, .. } => match key.code {
                 KeyCode::Esc => self.dispatch(Action::CloseMode),
+                KeyCode::Tab | KeyCode::Right => {
+                    self.auth_error_focus = self.auth_error_focus.next();
+                }
+                KeyCode::BackTab | KeyCode::Left => {
+                    self.auth_error_focus = self.auth_error_focus.prev();
+                }
                 KeyCode::Char('l') => {
                     if let Some((terminal, paused)) = live_term {
                         self.run_gcloud_login(retry, terminal, paused);
                     }
                 }
-                KeyCode::Enter | KeyCode::Char('r') => self.run_retry(retry),
+                KeyCode::Char('r') => self.run_retry(retry),
+                KeyCode::Enter => match self.auth_error_focus {
+                    AuthErrorButton::SignIn => {
+                        if let Some((terminal, paused)) = live_term {
+                            self.run_gcloud_login(retry, terminal, paused);
+                        }
+                    }
+                    AuthErrorButton::Retry => self.run_retry(retry),
+                    AuthErrorButton::Cancel => self.dispatch(Action::CloseMode),
+                },
                 _ => {}
             },
             Mode::RestartProgress { items } => {
@@ -2240,29 +2288,7 @@ impl App {
                 frame.render_widget(Paragraph::new(lines), inner);
             }
             Mode::AuthError { message, .. } => {
-                let rect = centered_rect(middle_area, modal_w, 6u16.min(middle_area.height));
-                let inner = render_titled_box(
-                    frame,
-                    rect,
-                    "Authentication error",
-                    None,
-                    self.theme.error,
-                    self.theme.error,
-                    Some(self.theme.panel),
-                );
-                let dim = Style::default().add_modifier(Modifier::DIM);
-                let lines = vec![
-                    Line::from(crate::util::text::sanitize_single_line(message)),
-                    Line::from(Span::styled(
-                        "Log in with gcloud (opens your browser), then the action retries.",
-                        dim,
-                    )),
-                    Line::from(Span::styled(
-                        "l gcloud auth login · Enter/r retry · Esc dismiss",
-                        dim,
-                    )),
-                ];
-                frame.render_widget(Paragraph::new(lines), inner);
+                self.render_auth_error_modal(frame, middle_area, modal_w, message);
             }
             Mode::RestartProgress { items } => {
                 let h = ((items.len() + 5) as u16).max(6).min(middle_area.height);
@@ -2365,6 +2391,109 @@ impl App {
         frame.render_widget(Paragraph::new(lines), inner);
     }
 
+    fn render_auth_error_modal(
+        &self,
+        frame: &mut Frame,
+        middle_area: Rect,
+        modal_w: u16,
+        message: &str,
+    ) {
+        let width = modal_w.max(36).min(middle_area.width);
+        let content_w = width.saturating_sub(4).max(10) as usize;
+        let max_msg_lines = middle_area.height.saturating_sub(9).max(1) as usize;
+        let sanitized = crate::util::text::sanitize_for_terminal(message);
+        let wrapped = wrap_error_lines(&sanitized, content_w, max_msg_lines);
+
+        // borders (2) + msg lines + blank (1) + helper (1) + blank (1) + buttons (1) + footer (1)
+        let desired_h = (wrapped.len() as u16).saturating_add(7);
+        let rect = centered_rect(middle_area, width, desired_h.min(middle_area.height));
+        let inner = render_titled_box(
+            frame,
+            rect,
+            "Authentication required",
+            None,
+            self.theme.error,
+            self.theme.error,
+            Some(self.theme.panel),
+        );
+
+        let dim = Style::default().fg(self.theme.muted);
+        let primary_style = if self.auth_error_focus == AuthErrorButton::SignIn {
+            Style::default()
+                .bg(self.theme.accent)
+                .fg(self.theme.on)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .fg(self.theme.accent)
+                .add_modifier(Modifier::BOLD)
+        };
+        let retry_style = if self.auth_error_focus == AuthErrorButton::Retry {
+            Style::default()
+                .bg(self.theme.accent)
+                .fg(self.theme.on)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(self.theme.muted)
+        };
+        let cancel_style = if self.auth_error_focus == AuthErrorButton::Cancel {
+            Style::default()
+                .bg(self.theme.error)
+                .fg(self.theme.on)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(self.theme.muted)
+        };
+
+        let sign_in_label = if inner.width >= 52 {
+            " Sign in with Google [l] "
+        } else {
+            " Sign in [l] "
+        };
+        let sign_in_span = if self.auth_error_focus == AuthErrorButton::SignIn {
+            Span::styled(format!("▸{sign_in_label}"), primary_style)
+        } else {
+            Span::styled(format!("[{sign_in_label}]"), primary_style)
+        };
+        let retry_span = if self.auth_error_focus == AuthErrorButton::Retry {
+            Span::styled("▸ Retry [r] ", retry_style)
+        } else {
+            Span::styled("[ Retry [r] ]", retry_style)
+        };
+        let cancel_span = if self.auth_error_focus == AuthErrorButton::Cancel {
+            Span::styled("▸ Cancel [Esc] ", cancel_style)
+        } else {
+            Span::styled("[ Cancel [Esc] ]", cancel_style)
+        };
+
+        let mut lines: Vec<Line> = wrapped.into_iter().map(Line::from).collect();
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Sign in runs gcloud auth login in your browser, then retries.",
+            dim,
+        )));
+        lines.push(Line::from(""));
+        lines.push(
+            Line::from(vec![
+                sign_in_span,
+                Span::raw("  "),
+                retry_span,
+                Span::raw("  "),
+                cancel_span,
+            ])
+            .alignment(Alignment::Center),
+        );
+        lines.push(
+            Line::from(Span::styled(
+                "Tab/←/→ select · Enter confirm · l sign in · r retry · Esc dismiss",
+                dim,
+            ))
+            .alignment(Alignment::Center),
+        );
+
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
+
     fn render_restart_progress_modal(&self, frame: &mut Frame, area: Rect, items: &[RestartItem]) {
         let extra = format!(
             "{} deployment{}",
@@ -2455,6 +2584,67 @@ impl Default for App {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn wrap_error_lines(text: &str, max_width: usize, max_lines: usize) -> Vec<String> {
+    if max_width == 0 || max_lines == 0 {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for raw_line in text.split('\n') {
+        if raw_line.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut current_w = 0usize;
+        for word in raw_line.split_whitespace() {
+            let word_w = crate::util::text::display_width(word);
+            let sep = if current.is_empty() { 0 } else { 1 };
+            if current_w + sep + word_w <= max_width {
+                if sep == 1 {
+                    current.push(' ');
+                    current_w += 1;
+                }
+                current.push_str(word);
+                current_w += word_w;
+            } else {
+                if !current.is_empty() {
+                    lines.push(current);
+                    current = String::new();
+                    current_w = 0;
+                }
+                if word_w <= max_width {
+                    current.push_str(word);
+                    current_w = word_w;
+                } else {
+                    for ch in word.chars() {
+                        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                        if current_w + cw > max_width && !current.is_empty() {
+                            lines.push(current);
+                            current = String::new();
+                            current_w = 0;
+                        }
+                        current.push(ch);
+                        current_w += cw;
+                    }
+                }
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut() {
+            *last = crate::util::text::truncate_display(&format!("{last}…"), max_width);
+        }
+    }
+    lines
 }
 
 fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
@@ -2563,6 +2753,10 @@ async fn run_loop(
     let mut tick_interval = tokio::time::interval(Duration::from_millis(60));
 
     loop {
+        if app.needs_clear {
+            app.needs_clear = false;
+            let _ = terminal.clear();
+        }
         terminal.draw(|f| app.render(f))?;
 
         if app.should_quit {
@@ -2765,6 +2959,111 @@ mod tests {
             (100, 30),
         );
         assert_eq!(app.state.entries.len(), 2);
+    }
+
+    #[test]
+    fn auth_error_modal_renders_sign_in_button_and_wraps_multiline_output() {
+        use ratatui::backend::TestBackend;
+
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        let err = K8sErr {
+            message: "ERROR: (gcloud.auth.print-access-token) You do not currently have an active account selected.\nPlease run: gcloud auth login\n\x1b[31mRAW_ANSI\x1b[0m"
+                .to_string(),
+            is_auth: true,
+        };
+        app.set_auth_or_error(err, RetryAction::LoadNamespaces);
+        assert!(app.needs_clear);
+        assert_eq!(app.auth_error_focus, AuthErrorButton::SignIn);
+        assert!(matches!(app.state.mode, Mode::AuthError { .. }));
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw_frame(f)).unwrap();
+
+        let buf = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("Authentication required"));
+        assert!(text.contains("Sign in with Google [l]"));
+        assert!(text.contains("Retry [r]"));
+        assert!(text.contains("Cancel [Esc]"));
+        assert!(text.contains("active account"));
+        // ESC sequences must be neutralized
+        assert!(!text.contains('\x1b'));
+    }
+
+    #[test]
+    fn auth_error_modal_button_focus_navigation_and_actions() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        app.set_auth_or_error(
+            K8sErr {
+                message: "Authentication failed.".to_string(),
+                is_auth: true,
+            },
+            RetryAction::LoadNamespaces,
+        );
+        assert_eq!(app.auth_error_focus, AuthErrorButton::SignIn);
+
+        app.send_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.auth_error_focus, AuthErrorButton::Retry);
+
+        app.send_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.auth_error_focus, AuthErrorButton::Cancel);
+
+        app.send_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.auth_error_focus, AuthErrorButton::SignIn);
+
+        app.send_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.auth_error_focus, AuthErrorButton::Cancel);
+
+        // Enter on Cancel dismisses modal
+        app.send_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), (100, 30));
+        assert!(matches!(app.state.mode, Mode::Browse));
+
+        // Re-open, verify Esc dismisses
+        app.set_auth_or_error(
+            K8sErr {
+                message: "Authentication failed.".to_string(),
+                is_auth: true,
+            },
+            RetryAction::LoadNamespaces,
+        );
+        assert_eq!(app.auth_error_focus, AuthErrorButton::SignIn);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert!(matches!(app.state.mode, Mode::Browse));
+
+        // Re-open, verify 'r' triggers retry (closes modal and sets loading)
+        app.set_auth_or_error(
+            K8sErr {
+                message: "Authentication failed.".to_string(),
+                is_auth: true,
+            },
+            RetryAction::LoadNamespaces,
+        );
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        assert!(matches!(app.state.mode, Mode::Browse));
+    }
+
+    #[test]
+    fn wrap_error_lines_handles_long_words_and_truncation() {
+        let lines = wrap_error_lines("one two three four five six seven", 12, 2);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].ends_with('…'));
+
+        let long_word = "a".repeat(30);
+        let lines = wrap_error_lines(&long_word, 10, 5);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].len(), 10);
     }
 
     fn make_loaded_secret(name: &str, key: &str, value: &str) -> LoadedSecret {
