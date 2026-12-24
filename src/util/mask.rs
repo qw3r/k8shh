@@ -109,9 +109,10 @@ fn value_looks_like_secret(val: &str) -> bool {
     PREFIXES.iter().any(|p| trimmed.starts_with(p))
 }
 
-/// Mask the password portion of URL/connection strings like
-/// `postgres://user:password@host:5432/db` or `redis://:secret@host`.
-/// Returns `Some(masked)` if at least one connection-string password was masked.
+/// Mask the password or single-token authstring portion of URL/connection strings like
+/// `postgres://user:password@host:5432/db`, `redis://:secret@host`, or
+/// `https://auth-token@example.com/api`.
+/// Returns `Some(masked)` if at least one connection-string credential was masked.
 pub fn mask_connection_string(s: &str) -> Option<String> {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -143,6 +144,10 @@ pub fn mask_connection_string(s: &str) -> Option<String> {
                 } else {
                     out.push_str(authority);
                 }
+            } else if !userinfo.is_empty() {
+                out.push_str(SHORT_MASK);
+                out.push_str(hostport);
+                changed = true;
             } else {
                 out.push_str(authority);
             }
@@ -239,7 +244,7 @@ pub fn mask_value_for_display(key: &str, value: &str, mode: MaskMode) -> String 
                 return serde_json::to_string(&parsed).unwrap_or_else(|_| MASK_STR.to_string());
             }
 
-            // 2. Connection strings: keep host/user/db visible, mask only password.
+            // 2. Connection strings: mask password (when `user:pass`) or single authstring.
             if let Some(masked) = mask_connection_string(value) {
                 return masked;
             }
@@ -268,6 +273,89 @@ mod tests {
             MaskMode::Smart,
         );
         assert_eq!(out, "postgres://app:••••@db.example.test:5432/appdb");
+    }
+
+    #[test]
+    fn smart_masks_connection_string_empty_user_password() {
+        let out = mask_value_for_display(
+            "REDIS_URL",
+            "redis://:s3cr3t@cache.example.test:6379/0",
+            MaskMode::Smart,
+        );
+        assert_eq!(out, "redis://:••••@cache.example.test:6379/0");
+    }
+
+    #[test]
+    fn smart_masks_connection_string_single_authstring() {
+        assert_eq!(
+            mask_value_for_display(
+                "API_URL",
+                "https://my-auth-token@example.com/api",
+                MaskMode::Smart,
+            ),
+            "https://••••@example.com/api"
+        );
+        assert_eq!(
+            mask_value_for_display(
+                "REDIS_URL",
+                "redis://supersecret@localhost:6379/0",
+                MaskMode::Smart,
+            ),
+            "redis://••••@localhost:6379/0"
+        );
+        assert_eq!(
+            mask_value_for_display(
+                "DATABASE_URL",
+                "postgres://authstring@db.example.test:5432/appdb?sslmode=require",
+                MaskMode::Smart,
+            ),
+            "postgres://••••@db.example.test:5432/appdb?sslmode=require"
+        );
+        assert_eq!(
+            mask_value_for_display(
+                "REPO_URL",
+                "git+https://ghp_xxx@github.com/org/repo.git",
+                MaskMode::Smart,
+            ),
+            "git+https://••••@github.com/org/repo.git"
+        );
+        assert_eq!(
+            mask_value_for_display(
+                "SERVICE_URL",
+                "https://authonly@example.com",
+                MaskMode::Smart
+            ),
+            "https://••••@example.com"
+        );
+    }
+
+    #[test]
+    fn smart_does_not_falsely_mask_non_authstring_at_signs() {
+        assert_eq!(
+            mask_value_for_display("SUPPORT_EMAIL", "alice@example.com", MaskMode::Smart),
+            "alice@example.com"
+        );
+        assert_eq!(
+            mask_value_for_display("BASE_URL", "https://example.com/api/v1", MaskMode::Smart),
+            "https://example.com/api/v1"
+        );
+        assert_eq!(
+            mask_value_for_display(
+                "PROFILE_URL",
+                "https://example.com/@user/profile",
+                MaskMode::Smart,
+            ),
+            "https://example.com/@user/profile"
+        );
+        assert_eq!(
+            mask_value_for_display(
+                "CALLBACK_URL",
+                "https://example.com/path?email=a@b.com",
+                MaskMode::Smart,
+            ),
+            "https://example.com/path?email=a@b.com"
+        );
+        assert_eq!(mask_connection_string("https://@example.com/api"), None);
     }
 
     #[test]
