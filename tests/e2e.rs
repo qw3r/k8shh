@@ -836,3 +836,75 @@ async fn e2e_replay_recorded_regressions() {
         }
     }
 }
+
+#[tokio::test]
+async fn e2e_diff_views_show_unmasked_values_regardless_of_mask_mode() {
+    // Test both Smart and HideAll mask modes independently.
+    for target_mode in [MaskMode::Smart, MaskMode::HideAll] {
+        let mut h = TestHarness::new(120, 32).await;
+        while h.app.state.mask_mode != target_mode {
+            h.alt('h').await;
+        }
+        h.select_entry("API_KEY").await;
+        let orig_val = h
+            .app
+            .state
+            .entries
+            .iter()
+            .find(|e| e.key == "API_KEY")
+            .unwrap()
+            .value
+            .clone();
+
+        // Browse list stays masked.
+        let browse = h.screen_text();
+        assert!(
+            !browse.contains(&orig_val),
+            "Browse list must keep API_KEY masked in {target_mode:?}"
+        );
+
+        // Edit API_KEY and press Esc -> edit_confirm_modal shows unmasked diff.
+        h.key(KeyCode::Enter).await;
+        h.type_str("_NEW").await;
+        h.key(KeyCode::Esc).await;
+        assert!(matches!(h.app.state.mode, Mode::ConfirmEditExit { .. }));
+        let confirm = h.screen_text();
+        assert!(confirm.contains(&format!("- {orig_val}")));
+        assert!(confirm.contains(&format!("+ {orig_val}_NEW")));
+
+        // Keep the change.
+        h.key(KeyCode::Char('y')).await;
+        assert_eq!(h.app.state.mode, Mode::Browse);
+
+        // 'd' -> key_diff_modal shows unmasked diff.
+        h.key(KeyCode::Char('d')).await;
+        assert!(matches!(h.app.state.mode, Mode::KeyDiff { .. }));
+        let key_diff = h.screen_text();
+        assert!(key_diff.contains(&format!("- {orig_val}")));
+        assert!(key_diff.contains(&format!("+ {orig_val}_NEW")));
+        h.key(KeyCode::Esc).await;
+
+        // Ctrl+S -> diff_confirm_modal shows unmasked diff.
+        h.ctrl('s').await;
+        assert_eq!(h.app.state.mode, Mode::ConfirmSave);
+        let save_diff = h.screen_text();
+        assert!(save_diff.contains(&format!("- {orig_val}")));
+        assert!(save_diff.contains(&format!("+ {orig_val}_NEW")));
+        h.key(KeyCode::Esc).await;
+
+        // Backup modal ('b') on DATABASE_URL shows unmasked password values even in Smart/HideAll.
+        h.select_entry("DATABASE_URL").await;
+        h.key(KeyCode::Char('b')).await;
+        assert_eq!(h.app.state.mode, Mode::BackupModal);
+        let backup_screen = h.screen_text();
+        assert!(
+            backup_screen.contains("postgres://app:s3cr3t@db.example.test:5432/appdb"),
+            "backup modal should show unmasked password in {target_mode:?}:\n{backup_screen}"
+        );
+        assert!(
+            backup_screen.contains("postgres://app:oldpass@db.example.test:5432/appdb"),
+            "backup modal should show unmasked previous password in {target_mode:?}"
+        );
+        h.key(KeyCode::Esc).await;
+    }
+}

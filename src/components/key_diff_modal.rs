@@ -7,7 +7,6 @@ use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarStat
 use crate::k8s::types::Entry;
 use crate::theme::Theme;
 use crate::util::json::{is_json, pretty};
-use crate::util::mask::{MaskMode, mask_value_for_display};
 use crate::util::text::sanitize_single_line;
 
 use super::titled_box::render_titled_box;
@@ -89,7 +88,6 @@ pub fn render_key_diff_modal(
     area: Rect,
     entry: &Entry,
     original: Option<&Entry>,
-    mask_mode: MaskMode,
     scroll: &mut usize,
     theme: &Theme,
 ) {
@@ -145,28 +143,14 @@ pub fn render_key_diff_modal(
         lines.push(Line::default());
     }
 
-    let old_val = original.map(|o| {
-        if o.binary {
-            o.value.clone()
-        } else {
-            mask_value_for_display(&o.key, &o.value, mask_mode)
-        }
-    });
-    let new_val = if entry.binary {
-        entry.value.clone()
-    } else {
-        mask_value_for_display(&entry.key, &entry.value, mask_mode)
-    };
-
-    let old_lines = old_val.as_deref().map(format_for_diff).unwrap_or_default();
-    let new_lines = format_for_diff(&new_val);
+    let old_lines = original
+        .map(|o| format_for_diff(&o.value))
+        .unwrap_or_default();
+    let new_lines = format_for_diff(&entry.value);
 
     if old_lines == new_lines {
         if original.is_some_and(|o| o.value != entry.value || o.raw_bytes != entry.raw_bytes) {
-            lines.push(Line::from(Span::styled(
-                "Value changed (masked — press Alt+h / ⌥h to reveal).",
-                dim,
-            )));
+            lines.push(Line::from(Span::styled("Value changed.", dim)));
         } else {
             lines.push(Line::from(Span::styled("Value unchanged.", dim)));
         }

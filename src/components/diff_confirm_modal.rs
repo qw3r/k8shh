@@ -10,7 +10,6 @@ use crate::k8s::types::{Entry, EntryChange};
 use crate::theme::Theme;
 use crate::util::json::{is_json, pretty};
 use crate::util::json_highlight::highlight_json_line;
-use crate::util::mask::{MaskMode, mask_value_for_display};
 use crate::util::text::{sanitize_single_line, truncate_display};
 
 use super::key_diff_modal::{DiffLine, diff_lines};
@@ -80,7 +79,6 @@ fn change_list_line(
 fn build_preview_lines(
     change: &EntryChange,
     original: &[Entry],
-    mask_mode: MaskMode,
     theme: &Theme,
 ) -> (String, Vec<Line<'static>>) {
     let dim = Style::default().add_modifier(Modifier::DIM);
@@ -100,9 +98,8 @@ fn build_preview_lines(
                     Style::default().fg(theme.success),
                 )));
             } else {
-                let shown = mask_value_for_display(key, new_value, mask_mode);
-                let json = is_json(&shown);
-                let formatted = format_for_diff(&shown);
+                let json = is_json(new_value);
+                let formatted = format_for_diff(new_value);
                 if formatted.is_empty() {
                     lines.push(Line::from(Span::styled("(empty)", dim)));
                 } else {
@@ -127,12 +124,7 @@ fn build_preview_lines(
             let safe_key = sanitize_single_line(key);
             let title = format!("- {safe_key} (removed)");
             if let Some(orig) = original.iter().find(|o| o.key == *key) {
-                let shown = if orig.binary {
-                    orig.value.clone()
-                } else {
-                    mask_value_for_display(&orig.key, &orig.value, mask_mode)
-                };
-                let formatted = format_for_diff(&shown);
+                let formatted = format_for_diff(&orig.value);
                 if formatted.is_empty() {
                     lines.push(Line::from(Span::styled("(empty)", dim)));
                 } else {
@@ -155,15 +147,10 @@ fn build_preview_lines(
         } => {
             let safe_key = sanitize_single_line(key);
             let title = format!("~ {safe_key} (changed)");
-            let shown_old = mask_value_for_display(key, old_value, mask_mode);
-            let shown_new = mask_value_for_display(key, new_value, mask_mode);
-            let old_lines = format_for_diff(&shown_old);
-            let new_lines = format_for_diff(&shown_new);
+            let old_lines = format_for_diff(old_value);
+            let new_lines = format_for_diff(new_value);
             if old_lines == new_lines {
-                lines.push(Line::from(Span::styled(
-                    "Value changed (masked — press Alt+h / ⌥h to reveal).",
-                    dim,
-                )));
+                lines.push(Line::from(Span::styled("Value changed.", dim)));
             } else {
                 for dl in diff_lines(&old_lines, &new_lines) {
                     match dl {
@@ -202,15 +189,10 @@ fn build_preview_lines(
             ]));
             lines.push(Line::default());
             if *value_changed {
-                let shown_old = mask_value_for_display(old_key, old_value, mask_mode);
-                let shown_new = mask_value_for_display(key, new_value, mask_mode);
-                let old_lines = format_for_diff(&shown_old);
-                let new_lines = format_for_diff(&shown_new);
+                let old_lines = format_for_diff(old_value);
+                let new_lines = format_for_diff(new_value);
                 if old_lines == new_lines {
-                    lines.push(Line::from(Span::styled(
-                        "Value changed (masked — press Alt+h / ⌥h to reveal).",
-                        dim,
-                    )));
+                    lines.push(Line::from(Span::styled("Value changed.", dim)));
                 } else {
                     for dl in diff_lines(&old_lines, &new_lines) {
                         match dl {
@@ -244,7 +226,6 @@ pub fn render_diff_confirm_modal(
     changes: &[EntryChange],
     original: &[Entry],
     restart_on_save: bool,
-    mask_mode: MaskMode,
     selected_index: &mut usize,
     preview_scroll: &mut usize,
     focus_preview: bool,
@@ -344,7 +325,7 @@ pub fn render_diff_confirm_modal(
         };
         if right_inner.width > 0 && right_inner.height > 0 {
             let (preview_title, preview_lines) =
-                build_preview_lines(&changes[sel], original, mask_mode, theme);
+                build_preview_lines(&changes[sel], original, theme);
 
             let right_parts = Layout::default()
                 .direction(Direction::Vertical)

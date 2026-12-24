@@ -7,7 +7,6 @@ use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarStat
 use crate::state::store::EditExitTarget;
 use crate::theme::Theme;
 use crate::util::json::{is_json, pretty};
-use crate::util::mask::{MaskMode, mask_value_for_display};
 use crate::util::text::sanitize_single_line;
 
 use super::key_diff_modal::{DiffLine, diff_lines};
@@ -51,11 +50,8 @@ fn format_for_diff(val: &str) -> Vec<String> {
 
 pub fn build_edit_diff_lines(
     target: EditExitTarget,
-    entry_key: &str,
     old_text: &str,
     new_text: &str,
-    is_binary: bool,
-    mask_mode: MaskMode,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let dim = Style::default().add_modifier(Modifier::DIM);
@@ -73,24 +69,11 @@ pub fn build_edit_diff_lines(
             )));
         }
         EditExitTarget::Value | EditExitTarget::ValueModal => {
-            let shown_old = if is_binary {
-                old_text.to_string()
-            } else {
-                mask_value_for_display(entry_key, old_text, mask_mode)
-            };
-            let shown_new = if is_binary {
-                new_text.to_string()
-            } else {
-                mask_value_for_display(entry_key, new_text, mask_mode)
-            };
-            let old_lines = format_for_diff(&shown_old);
-            let new_lines = format_for_diff(&shown_new);
+            let old_lines = format_for_diff(old_text);
+            let new_lines = format_for_diff(new_text);
 
             if old_lines == new_lines {
-                lines.push(Line::from(Span::styled(
-                    "Value changed (masked — press Alt+h / ⌥h to reveal).",
-                    dim,
-                )));
+                lines.push(Line::from(Span::styled("Value changed.", dim)));
             } else {
                 for dl in diff_lines(&old_lines, &new_lines) {
                     match dl {
@@ -123,8 +106,6 @@ pub fn render_edit_confirm_modal(
     entry_key: &str,
     old_text: &str,
     new_text: &str,
-    is_binary: bool,
-    mask_mode: MaskMode,
     focus: EditConfirmButton,
     scroll: &mut usize,
     theme: &Theme,
@@ -169,9 +150,7 @@ pub fn render_edit_confirm_modal(
             Span::styled(key_display, Style::default().add_modifier(Modifier::BOLD)),
         ]));
     }
-    lines.extend(build_edit_diff_lines(
-        target, entry_key, old_text, new_text, is_binary, mask_mode, theme,
-    ));
+    lines.extend(build_edit_diff_lines(target, old_text, new_text, theme));
 
     let body_h = chunks[0].height as usize;
     let total = lines.len();

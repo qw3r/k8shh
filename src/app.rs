@@ -2726,7 +2726,6 @@ impl App {
                     &changes,
                     &self.state.original,
                     self.state.restart_on_save,
-                    self.state.mask_mode,
                     &mut self.confirm_save_scroll,
                     &mut self.confirm_save_preview_scroll,
                     self.confirm_save_focus_preview,
@@ -2764,13 +2763,13 @@ impl App {
                 old_text,
                 new_text,
             } => {
-                let (entry_key, is_binary) = self
+                let entry_key = self
                     .state
                     .entries
                     .iter()
                     .find(|e| e.id == *entry_id)
-                    .map(|e| (e.key.as_str(), e.binary))
-                    .unwrap_or(("", false));
+                    .map(|e| e.key.as_str())
+                    .unwrap_or("");
                 let is_multiline = *target != EditExitTarget::Name
                     && (old_text.contains('\n')
                         || new_text.contains('\n')
@@ -2793,8 +2792,6 @@ impl App {
                     entry_key,
                     old_text,
                     new_text,
-                    is_binary,
-                    self.state.mask_mode,
                     self.edit_confirm_focus,
                     &mut self.edit_confirm_scroll,
                     &self.theme,
@@ -2845,7 +2842,6 @@ impl App {
                         rect,
                         entry,
                         orig,
-                        self.state.mask_mode,
                         &mut self.key_diff_scroll,
                         &self.theme,
                     );
@@ -4589,5 +4585,109 @@ mod tests {
         );
         assert_eq!(app.state.mode, Mode::Browse);
         assert_eq!(app.state.entries[0].value, "line1\nline2?");
+    }
+
+    #[test]
+    fn all_diff_views_show_unmasked_values_when_masked() {
+        for mask_mode in [MaskMode::Smart, MaskMode::HideAll] {
+            let mut app = App::new_with_mock(true);
+            app.end_loading();
+            app.state.mask_mode = mask_mode;
+            app.dispatch(Action::LoadedSecret {
+                loaded: make_loaded_secret("app", "API_KEY", "sk-old-secret"),
+                focus_list: true,
+            });
+
+            // Browse list itself still masks the value.
+            let backend = ratatui::backend::TestBackend::new(100, 30);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|f| app.draw_frame(f)).unwrap();
+            let browse_screen = buffer_text(&terminal);
+            assert!(
+                !browse_screen.contains("sk-old-secret"),
+                "browse list should remain masked in {mask_mode:?}"
+            );
+
+            // 1. edit_confirm_modal (Esc confirm diff) shows unmasked old & new values.
+            app.begin_edit(EditingField::Value);
+            app.text_field.as_mut().unwrap().value = "sk-new-secret".to_string();
+            app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+            assert!(matches!(app.state.mode, Mode::ConfirmEditExit { .. }));
+            terminal.draw(|f| app.draw_frame(f)).unwrap();
+            let edit_confirm = buffer_text(&terminal);
+            assert!(
+                edit_confirm.contains("- sk-old-secret"),
+                "edit_confirm_modal should show unmasked old value in {mask_mode:?}"
+            );
+            assert!(
+                edit_confirm.contains("+ sk-new-secret"),
+                "edit_confirm_modal should show unmasked new value in {mask_mode:?}"
+            );
+            assert!(!edit_confirm.contains("masked — press Alt+h"));
+
+            // Commit edit via 'y'.
+            app.send_key(
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+                (100, 30),
+            );
+            assert_eq!(app.state.mode, Mode::Browse);
+
+            // 2. key_diff_modal ('d') shows unmasked old & new values.
+            app.open_selected_diff();
+            assert!(matches!(app.state.mode, Mode::KeyDiff { .. }));
+            terminal.draw(|f| app.draw_frame(f)).unwrap();
+            let key_diff = buffer_text(&terminal);
+            assert!(
+                key_diff.contains("- sk-old-secret"),
+                "key_diff_modal should show unmasked old value in {mask_mode:?}"
+            );
+            assert!(
+                key_diff.contains("+ sk-new-secret"),
+                "key_diff_modal should show unmasked new value in {mask_mode:?}"
+            );
+            assert!(!key_diff.contains("masked — press Alt+h"));
+            app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+
+            // 3. diff_confirm_modal (Ctrl+S save review) shows unmasked old & new values.
+            app.state.mode = Mode::ConfirmSave;
+            terminal.draw(|f| app.draw_frame(f)).unwrap();
+            let save_diff = buffer_text(&terminal);
+            assert!(
+                save_diff.contains("- sk-old-secret"),
+                "diff_confirm_modal should show unmasked old value in {mask_mode:?}"
+            );
+            assert!(
+                save_diff.contains("+ sk-new-secret"),
+                "diff_confirm_modal should show unmasked new value in {mask_mode:?}"
+            );
+            assert!(!save_diff.contains("masked — press Alt+h"));
+            app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+
+            // 4. backup_modal shows unmasked snapshot & current values.
+            let snap = crate::k8s::types::BackupSnapshot {
+                backup_time: "2026-01-01T00:00:00Z".to_string(),
+                sort_ts: 0,
+                entries: vec![Entry {
+                    id: "b1".to_string(),
+                    key: "API_KEY".to_string(),
+                    value: "sk-backup-secret".to_string(),
+                    original_key: Some("API_KEY".to_string()),
+                    binary: false,
+                    raw_bytes: None,
+                }],
+            };
+            app.backup_modal = Some(BackupModalState::new(
+                "app",
+                vec![snap],
+                BackupScope::Overall,
+            ));
+            app.state.mode = Mode::BackupModal;
+            terminal.draw(|f| app.draw_frame(f)).unwrap();
+            let backup_screen = buffer_text(&terminal);
+            assert!(
+                backup_screen.contains("sk-backup-secret"),
+                "backup_modal should show unmasked value in {mask_mode:?}"
+            );
+        }
     }
 }
