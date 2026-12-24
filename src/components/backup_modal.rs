@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -106,6 +106,15 @@ fn change_matches_query(change: &EntryChange, baseline: &[Entry], q: &str) -> bo
 
 fn entry_matches_query(entry: &Entry, q: &str) -> bool {
     entry.key.to_lowercase().contains(q) || entry.value.to_lowercase().contains(q)
+}
+
+pub(crate) fn is_alt_shift_b(key: KeyEvent) -> bool {
+    let alt =
+        key.modifiers.contains(KeyModifiers::ALT) && !key.modifiers.contains(KeyModifiers::CONTROL);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    (alt && key.code == KeyCode::Char('B'))
+        || (alt && shift && key.code == KeyCode::Char('b'))
+        || key.code == KeyCode::Char('ı')
 }
 
 impl BackupModalState {
@@ -472,12 +481,13 @@ impl BackupModalState {
             BackupScope::Overall => return BackupModalAction::None,
         };
 
+        if is_alt_shift_b(key) {
+            self.switch_to_overall();
+            return BackupModalAction::None;
+        }
+
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return BackupModalAction::Close,
-            KeyCode::Char('B') => {
-                self.switch_to_overall();
-                return BackupModalAction::None;
-            }
             KeyCode::Tab => {
                 self.pane = match self.pane {
                     BackupPane::Left => BackupPane::Right,
@@ -862,7 +872,7 @@ pub fn render_backup_modal(
             let help = if modal.filtering {
                 "Type to filter · Enter apply · Esc clear"
             } else {
-                "Tab pane · ↑/↓ move · / search · r/Enter restore key · B all backups · Esc close"
+                "Tab pane · ↑/↓ move · / search · r/Enter restore key · Alt+Shift+B all backups · Esc close"
             };
             frame.render_widget(
                 Paragraph::new(Span::styled(
@@ -948,7 +958,10 @@ fn render_key_left_pane(
                 format!("No backups contain \"{key_name}\"."),
                 dim,
             )),
-            Line::from(Span::styled("Press B to view all backups.", dim)),
+            Line::from(Span::styled(
+                "Press Alt+Shift+B (⌥⇧B) to view all backups.",
+                dim,
+            )),
         ];
         frame.render_widget(Paragraph::new(lines), inner);
         return;
@@ -1520,10 +1533,40 @@ mod tests {
             }
         );
 
-        // Press B to switch to overall scope
+        // Bare 'B' (ANSI CSI Down Arrow trailing byte) must NOT switch to overall scope
         modal.handle_key(key(KeyCode::Char('B')), &cur);
+        assert_eq!(modal.scope, BackupScope::Key("A".to_string()));
+        modal.handle_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::SHIFT), &cur);
+        assert_eq!(modal.scope, BackupScope::Key("A".to_string()));
+
+        // Press Alt+Shift+B to switch to overall scope
+        modal.handle_key(
+            KeyEvent::new(KeyCode::Char('B'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+            &cur,
+        );
         assert_eq!(modal.scope, BackupScope::Overall);
         assert_eq!(modal.left_index, 1);
+
+        // macOS Option+Shift+B ('ı') also switches to overall scope
+        let mut modal2 =
+            BackupModalState::new("app", sample_snapshots(), BackupScope::Key("A".to_string()));
+        modal2.handle_key(key(KeyCode::Char('ı')), &cur);
+        assert_eq!(modal2.scope, BackupScope::Overall);
+
+        // Alt+B (without SHIFT flag, as sent by some terminals) also switches
+        let mut modal3 =
+            BackupModalState::new("app", sample_snapshots(), BackupScope::Key("A".to_string()));
+        modal3.handle_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::ALT), &cur);
+        assert_eq!(modal3.scope, BackupScope::Overall);
+
+        // Alt+Shift+b (lowercase char with ALT|SHIFT) also switches
+        let mut modal4 =
+            BackupModalState::new("app", sample_snapshots(), BackupScope::Key("A".to_string()));
+        modal4.handle_key(
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+            &cur,
+        );
+        assert_eq!(modal4.scope, BackupScope::Overall);
     }
 
     #[test]

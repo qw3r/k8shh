@@ -166,6 +166,14 @@ impl TestHarness {
             .await;
     }
 
+    async fn alt_shift(&mut self, ch: char) {
+        self.press(KeyEvent::new(
+            KeyCode::Char(ch),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ))
+        .await;
+    }
+
     async fn shift_enter(&mut self) {
         self.press(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT))
             .await;
@@ -354,7 +362,7 @@ async fn e2e_json_edit_validation_option_f_and_key_diff() {
     h.key(KeyCode::Esc).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
 
-    // Edit LOG_LEVEL inline, then press 'd' to view key diff modal
+    // Edit LOG_LEVEL inline, then press Alt+d to view key diff modal
     h.select_entry("LOG_LEVEL").await;
     h.key(KeyCode::Enter).await;
     h.ctrl('w').await; // delete "warn"
@@ -362,7 +370,11 @@ async fn e2e_json_edit_validation_option_f_and_key_diff() {
     h.key(KeyCode::Enter).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
 
+    // Bare 'd' must NOT open key diff
     h.key(KeyCode::Char('d')).await;
+    assert_eq!(h.app.state.mode, Mode::Browse);
+
+    h.alt('d').await;
     assert!(matches!(h.app.state.mode, Mode::KeyDiff { .. }));
     let diff_screen = h.screen_text();
     assert!(diff_screen.contains("Diff · LOG_LEVEL"));
@@ -378,8 +390,12 @@ async fn e2e_view_mode_origin_aware_esc() {
     let mut h = TestHarness::new(120, 32).await;
     h.select_entry("FEATURE_FLAGS").await;
 
-    // 'v' opens ValueModal in View mode
+    // Bare 'v' must NOT open ValueModal
     h.key(KeyCode::Char('v')).await;
+    assert_eq!(h.app.state.mode, Mode::Browse);
+
+    // Ctrl+V opens ValueModal in View mode
+    h.ctrl('v').await;
     assert!(matches!(
         h.app.state.mode,
         Mode::ValueModal {
@@ -416,9 +432,9 @@ async fn e2e_add_shift_enter_delete_undo_redo_and_save_creates_backup() {
     let mut h = TestHarness::new(120, 32).await;
     let initial_len = h.app.state.entries.len();
 
-    // Add a new entry
+    // Add a new entry (Alt+a)
     h.key(KeyCode::Tab).await;
-    h.key(KeyCode::Char('a')).await;
+    h.alt('a').await;
     h.type_str("NEW_KEY").await;
     h.key(KeyCode::Enter).await;
     assert_eq!(h.app.state.entries.len(), initial_len + 1);
@@ -445,14 +461,14 @@ async fn e2e_add_shift_enter_delete_undo_redo_and_save_creates_backup() {
     assert!(h.app.state.entries.iter().any(|e| e.key == "NEW_KEY_2"));
 
     // Save to mock cluster (turn off restart to keep test fast, then confirm with 'y')
-    h.key(KeyCode::Char('s')).await;
+    h.alt('s').await;
     assert_eq!(h.app.state.mode, Mode::ConfirmSave);
     h.key(KeyCode::Char(' ')).await; // toggle restart off
     h.key(KeyCode::Char('y')).await;
     assert_eq!(h.app.state.mode, Mode::Browse);
 
     // Opening overall backups should now show 6 snapshots (5 initial + 1 auto-created on save!)
-    h.key(KeyCode::Char('B')).await;
+    h.alt_shift('B').await;
     assert_eq!(h.app.state.mode, Mode::BackupModal);
     assert!(h.screen_text().contains("6 snapshots"));
 }
@@ -462,13 +478,21 @@ async fn e2e_backups_key_scoped_overall_diff_search_and_restore() {
     let mut h = TestHarness::new(120, 32).await;
     h.select_entry("LOG_LEVEL").await;
 
-    // 'b' opens key-scoped backup history for LOG_LEVEL
+    // Bare 'b' must NOT open backups
     h.key(KeyCode::Char('b')).await;
+    assert_eq!(h.app.state.mode, Mode::Browse);
+
+    // Alt+b opens key-scoped backup history for LOG_LEVEL
+    h.alt('b').await;
     assert_eq!(h.app.state.mode, Mode::BackupModal);
     assert!(h.screen_text().contains("Backups: storefront/LOG_LEVEL"));
 
-    // 'B' inside modal switches to overall backups
+    // Bare 'B' inside modal must NOT switch to overall backups (ESC [ B trap)
     h.key(KeyCode::Char('B')).await;
+    assert!(h.screen_text().contains("Backups: storefront/LOG_LEVEL"));
+
+    // Alt+Shift+B inside modal switches to overall backups
+    h.alt_shift('B').await;
     assert!(h.screen_text().contains("Backups: storefront-backup"));
     assert!(h.screen_text().contains("Diff vs Prev"));
 
@@ -487,8 +511,8 @@ async fn e2e_backups_key_scoped_overall_diff_search_and_restore() {
     assert_eq!(h.app.state.mode, Mode::Browse);
     assert!(h.screen_text().contains("● unsaved"));
 
-    // 'x' prompts discard, 'y' resets cleanly
-    h.key(KeyCode::Char('x')).await;
+    // Ctrl+X prompts discard, 'y' resets cleanly
+    h.ctrl('x').await;
     assert!(matches!(h.app.state.mode, Mode::ConfirmDiscard { .. }));
     h.key(KeyCode::Char('y')).await;
     assert!(h.screen_text().contains("○ clean"));
@@ -688,12 +712,12 @@ async fn property_noop_edit_never_marks_entry_dirty() {
             );
         }
 
-        // 2. View (v) -> Edit (e) -> Esc (View) -> Enter (Commit) with no edits must also stay clean.
+        // 2. View (Ctrl+V) -> Edit (e) -> Esc (View) -> Enter (Commit) with no edits must also stay clean.
         let mut h2 = TestHarness::new(120, 32).await;
         h2.select_entry(&key_name).await;
         let before2 = h2.app.state.entries.clone();
 
-        h2.key(KeyCode::Char('v')).await;
+        h2.ctrl('v').await;
         h2.key(KeyCode::Char('e')).await;
         h2.key(KeyCode::Esc).await;
         h2.key(KeyCode::Enter).await;
@@ -743,6 +767,34 @@ async fn property_edit_then_undo_in_modal_stays_clean() {
             "Property violated: typing 'x' then Ctrl+U (undo) then Esc on \"{key_name}\" left secret dirty!"
         );
     }
+}
+
+#[tokio::test]
+async fn e2e_bare_keys_do_not_trigger_browse_actions() {
+    let mut h = TestHarness::new(120, 32).await;
+    h.key(KeyCode::Tab).await; // List focus
+    assert_eq!(h.app.state.focus_zone, FocusZone::List);
+    let initial_entries = h.app.state.entries.len();
+    let initial_cols = h.app.state.name_column_offset;
+
+    for bare in [
+        'B', 'H', '[', ']', 'E', 'I', 'T', 't', 's', 'r', 'b', 'a', 'n', 'd', 'v', 'y', 'x',
+    ] {
+        h.key(KeyCode::Char(bare)).await;
+        assert_eq!(
+            h.app.state.mode,
+            Mode::Browse,
+            "bare '{bare}' must stay in Browse mode"
+        );
+        assert_eq!(h.app.state.mask_mode, MaskMode::Smart);
+        assert_eq!(h.app.state.entries.len(), initial_entries);
+        assert_eq!(h.app.state.name_column_offset, initial_cols);
+    }
+
+    // Alt+Shift+B takes precedence over Alt+b and opens overall backups
+    h.alt_shift('B').await;
+    assert_eq!(h.app.state.mode, Mode::BackupModal);
+    assert!(h.screen_text().contains("Backups: storefront-backup"));
 }
 
 #[tokio::test]

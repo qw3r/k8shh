@@ -5,17 +5,17 @@
 //   - Minimal CLI surface: -v/--version, -h/--help, --mock, bare non-TTY guard,
 //     and rejection of removed headless export/import subcommands (no YAML)
 //   - Keybindings in Browse mode:
-//     - `E` (`Shift+E`) opens `ExportModal`
-//     - `I` (`Shift+I`) opens `ImportModal` (plain ASCII uppercase key; no Kitty keyboard enhancement required, never collides with `Tab` or `Ctrl+E`)
+//     - `Ctrl+O` opens `ExportModal`
+//     - `Ctrl+G` opens `ImportModal` (avoids `Ctrl+E` end-of-line, `Ctrl+I`/`Tab` (`0x09`), macOS dead keys `⌥e`/`⌥i`, and bare ANSI CSI split traps `B`/`H`/`[`)
 //     - `Tab` remains `toggleFocusZone` (never hijacked for Import)
-//   - Export modal (`E` / `Shift+E` in Browse, Toolbar or List):
+//   - Export modal (`Ctrl+O` in Browse, Toolbar or List):
 //     - Exports current draft `entries` (including unsaved edits)
 //     - Format: `FmtJson` (default, lossless text+binary) or `FmtDotenv` (skips binary with notice)
 //     - Filename prompt with validation (blank path, directory path, blank/duplicate keys)
 //     - Overwrite confirmation when target file already exists (`y`/`Enter` overwrites, `n`/`Esc` cancels)
 //     - Live non-blocking git-ignore warning when inside a git repo and target is unignored
 //     - Never modifies cluster, draft entries, original baseline, or undo/redo stacks
-//   - Import modal (`I` / `Shift+I` in Browse, Toolbar or List):
+//   - Import modal (`Ctrl+G` in Browse, Toolbar or List):
 //     - Filename prompt with directory autocomplete dropdown (filter, Up/Down, Tab complete, Enter descend)
 //       covering directories, `.json`, and `.env` / `.env.*` files
 //     - Format detection (`.json` vs `.env` / `.env.*`)
@@ -107,7 +107,16 @@ module export_import {
 
   type FocusZone = ToolbarZone | EntriesList
 
-  type LastKey = KeyNone | KeyTab | KeyUpperE | KeyUpperI
+  type LastKey =
+    | KeyNone
+    | KeyTab
+    | KeyCtrlO
+    | KeyCtrlG
+    | KeyCtrlE
+    | KeyCtrlI
+    | KeyBareB
+    | KeyBareH
+    | KeyBareLBracket
 
   type Mode =
     | Browse
@@ -858,7 +867,7 @@ module export_import {
     }
   }
 
-  // ── Export modal (`E` / `Shift+E` in Browse mode) ─────────────────────────
+  // ── Export modal (`Ctrl+O` in Browse mode) ────────────────────────────────
 
   action openExportModal = all {
     cliPhase == CliRunningTui,
@@ -923,7 +932,7 @@ module export_import {
     redoStackBefore' = redoStack,
     clusterSecretBefore' = clusterSecret,
     keyboardEnhanced' = keyboardEnhanced,
-    lastKey' = KeyUpperE,
+    lastKey' = KeyCtrlO,
     focusZoneBefore' = focusZone
   }
 
@@ -1307,9 +1316,9 @@ module export_import {
     focusZoneBefore' = focusZone
   }
 
-  // ── Import modal (`I` / `Shift+I` in Browse mode) ─────────────────────────
-  // Uppercase `I` is plain ASCII in all terminals: no keyboard enhancement guard required,
-  // and never collides with `Tab` (0x09) or `Ctrl+E` (end-of-line).
+  // ── Import modal (`Ctrl+G` in Browse mode) ────────────────────────────────
+  // `Ctrl+G` avoids `Ctrl+E` (end-of-line), `Ctrl+I`/`Tab` (0x09), macOS Option
+  // dead keys (`⌥e`/`⌥i`), and bare ANSI CSI split traps (`B`/`H`/`[`).
 
   action openImportModal = all {
     cliPhase == CliRunningTui,
@@ -1369,7 +1378,7 @@ module export_import {
     redoStackBefore' = redoStack,
     clusterSecretBefore' = clusterSecret,
     keyboardEnhanced' = keyboardEnhanced,
-    lastKey' = KeyUpperI,
+    lastKey' = KeyCtrlG,
     focusZoneBefore' = focusZone
   }
 
@@ -2378,23 +2387,33 @@ module export_import {
       mode == Browse and focusZone != focusZoneBefore
     )
 
-  // 21. `E` (Shift+E) and `I` (Shift+I) are distinct plain ASCII uppercase keys
-  //     (no Kitty keyboard enhancement required, no collision with `Tab` or `Ctrl+E`),
-  //     open their respective modals when a secret is loaded, and never toggle focus zone.
-  val invUpperEIPlainDistinctKeys: bool =
-    (lastKey == KeyUpperE implies (
+  // 21. `Ctrl+O` (Export) and `Ctrl+G` (Import) are distinct modifier keys that
+  //     open their respective modals when a secret is loaded, never toggle focus zone,
+  //     and are pairwise distinct from `Tab` and from shell/readline/macOS-dead-key
+  //     and ANSI CSI split traps (`Ctrl+E`, `Ctrl+I`, bare `B`, `H`, `[`).
+  val invCtrlOGDistinctKeys: bool = {
+    val reservedTrapKeys: Set[LastKey] = Set(
+      KeyTab,
+      KeyCtrlE,
+      KeyCtrlI,
+      KeyBareB,
+      KeyBareH,
+      KeyBareLBracket
+    )
+    (lastKey == KeyCtrlO implies (
       focusZone == focusZoneBefore
       and (hasSecret implies mode == ExportModal)
       and (not(hasSecret) implies mode == Browse)
     ))
-    and (lastKey == KeyUpperI implies (
+    and (lastKey == KeyCtrlG implies (
       focusZone == focusZoneBefore
       and (hasSecret implies mode == ImportModal)
       and (not(hasSecret) implies mode == Browse)
     ))
-    and (KeyUpperE != KeyUpperI)
-    and (KeyUpperE != KeyTab)
-    and (KeyUpperI != KeyTab)
+    and (KeyCtrlO != KeyCtrlG)
+    and not(reservedTrapKeys.contains(KeyCtrlO))
+    and not(reservedTrapKeys.contains(KeyCtrlG))
+  }
 
   // 22. Undoing immediately after a changing import restores the exact pre-import draft.
   val invUndoRevertsImportExactly: bool =
@@ -2439,7 +2458,7 @@ module export_import {
     invDotenvImportPreservesBinaryKeys,
     invImportFormatMatchesDetection,
     invTabTogglesFocusNeverImport,
-    invUpperEIPlainDistinctKeys,
+    invCtrlOGDistinctKeys,
     invUndoRevertsImportExactly,
     invUniqueEntryIds,
     invEntriesSortedByKey,

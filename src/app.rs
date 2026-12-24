@@ -21,7 +21,9 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::{Frame, Terminal};
 use tokio::sync::{Mutex, mpsc};
 
-use crate::components::backup_modal::{BackupModalAction, BackupModalState, render_backup_modal};
+use crate::components::backup_modal::{
+    BackupModalAction, BackupModalState, is_alt_shift_b, render_backup_modal,
+};
 use crate::components::diff_confirm_modal::render_diff_confirm_modal;
 use crate::components::export_modal::{ExportModalAction, ExportModalState, render_export_modal};
 use crate::components::filter_bar::{FilterBarProps, render_filter_bar};
@@ -1461,19 +1463,25 @@ impl App {
                 | Mode::ExportModal
                 | Mode::ImportModal
         ) || self.backup_modal.as_ref().is_some_and(|bm| bm.filtering);
-        if !is_text_editing && key.code == KeyCode::Char('T') {
+        let no_mods = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let is_ctrl_t = matches!(key.code, KeyCode::Char('t' | 'T'))
+            && key.modifiers.contains(KeyModifiers::CONTROL);
+        if !is_text_editing && is_ctrl_t {
             self.open_theme_select();
             return;
         }
         let is_option_h = (matches!(key.code, KeyCode::Char('h' | 'H'))
-            && key.modifiers.contains(KeyModifiers::ALT))
+            && key.modifiers.contains(KeyModifiers::ALT)
+            && !key.modifiers.contains(KeyModifiers::CONTROL))
             || matches!(key.code, KeyCode::Char('˙'));
         if !is_text_editing && is_option_h {
             self.dispatch(Action::CycleMaskMode);
             self.set_info(format!("Mask mode: {}.", self.state.mask_mode.label()));
             return;
         }
-        if !is_text_editing && key.code == KeyCode::Char('?') {
+        if !is_text_editing && no_mods && key.code == KeyCode::Char('?') {
             if matches!(self.state.mode, Mode::Help) {
                 self.dispatch(Action::CloseMode);
             } else {
@@ -1855,7 +1863,14 @@ impl App {
     }
 
     fn handle_browse_key(&mut self, key: KeyEvent) {
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT) && !ctrl;
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let no_ctrl_alt = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+
+        if ctrl {
             match key.code {
                 KeyCode::Char('u' | 'U') => {
                     self.dispatch(Action::Undo);
@@ -1865,8 +1880,60 @@ impl App {
                     self.dispatch(Action::Redo);
                     return;
                 }
+                KeyCode::Char('t' | 'T') => {
+                    self.open_theme_select();
+                    return;
+                }
+                KeyCode::Char('x' | 'X') => {
+                    self.handle_reset();
+                    return;
+                }
+                KeyCode::Char('o' | 'O') => {
+                    if let Some(secret_name) = self.state.current_secret.clone() {
+                        self.export_modal = Some(ExportModalState::new(&secret_name));
+                        self.dispatch(Action::OpenExportModal);
+                    } else {
+                        self.set_info("No secret loaded to export.");
+                    }
+                    return;
+                }
+                KeyCode::Char('g' | 'G') => {
+                    if self.state.current_secret.is_some() {
+                        self.import_modal = Some(ImportModalState::new());
+                        self.dispatch(Action::OpenImportModal);
+                    } else {
+                        self.set_info("No secret loaded to import into.");
+                    }
+                    return;
+                }
                 _ => {}
             }
+        }
+
+        // Alt+s / Option+s ('ß'): Save (diff & confirm)
+        if (alt && matches!(key.code, KeyCode::Char('s' | 'S'))) || key.code == KeyCode::Char('ß')
+        {
+            self.handle_save();
+            return;
+        }
+        // Alt+r / Option+r ('®'): Reload secret
+        if (alt && matches!(key.code, KeyCode::Char('r' | 'R'))) || key.code == KeyCode::Char('®')
+        {
+            self.handle_reload();
+            return;
+        }
+        // Alt+Shift+B / Option+Shift+B ('ı'): Overall backups (checked before Alt+b!)
+        if is_alt_shift_b(key) {
+            self.perform_open_backups(BackupScope::Overall);
+            return;
+        }
+        // Alt+h / Option+h ('˙'): Cycle masking
+        if (alt && matches!(key.code, KeyCode::Char('h' | 'H')) && !shift)
+            || key.code == KeyCode::Char('˙')
+        {
+            self.dispatch(Action::CycleMaskMode);
+            self.set_info(format!("Mask mode: {}.", self.state.mask_mode.label()));
+            return;
         }
 
         match key.code {
@@ -1879,58 +1946,7 @@ impl App {
                 self.dispatch(Action::FocusZone(next));
                 return;
             }
-            KeyCode::Char('s') => {
-                self.handle_save();
-                return;
-            }
-            KeyCode::Char('r') => {
-                self.handle_reload();
-                return;
-            }
-            KeyCode::Char('x') => {
-                self.handle_reset();
-                return;
-            }
-            KeyCode::Char('t') => {
-                self.open_theme_select();
-                return;
-            }
-            KeyCode::Char('B') => {
-                self.perform_open_backups(BackupScope::Overall);
-                return;
-            }
-            KeyCode::Char('H') => {
-                self.dispatch(Action::CycleMaskMode);
-                self.set_info(format!("Mask mode: {}.", self.state.mask_mode.label()));
-                return;
-            }
-            KeyCode::Char('E')
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                if let Some(secret_name) = self.state.current_secret.clone() {
-                    self.export_modal = Some(ExportModalState::new(&secret_name));
-                    self.dispatch(Action::OpenExportModal);
-                } else {
-                    self.set_info("No secret loaded to export.");
-                }
-                return;
-            }
-            KeyCode::Char('I')
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                if self.state.current_secret.is_some() {
-                    self.import_modal = Some(ImportModalState::new());
-                    self.dispatch(Action::OpenImportModal);
-                } else {
-                    self.set_info("No secret loaded to import into.");
-                }
-                return;
-            }
-            KeyCode::Char('/') => {
+            KeyCode::Char('/') if no_ctrl_alt => {
                 self.text_field = Some(TextFieldState::new(self.state.filter.clone()));
                 self.dispatch(Action::OpenFilter);
                 return;
@@ -1944,11 +1960,12 @@ impl App {
 
         if self.state.focus_zone == FocusZone::Toolbar {
             match key.code {
-                KeyCode::Left | KeyCode::Char('h') => self.dispatch(Action::ToolbarMove(-1)),
-                KeyCode::Right | KeyCode::Char('l') => self.dispatch(Action::ToolbarMove(1)),
+                KeyCode::Left => self.dispatch(Action::ToolbarMove(-1)),
+                KeyCode::Right => self.dispatch(Action::ToolbarMove(1)),
+                KeyCode::Char('h') if no_ctrl_alt => self.dispatch(Action::ToolbarMove(-1)),
+                KeyCode::Char('l') if no_ctrl_alt => self.dispatch(Action::ToolbarMove(1)),
                 KeyCode::Down => self.dispatch(Action::FocusZone(FocusZone::List)),
                 KeyCode::Enter => self.activate_toolbar(),
-                KeyCode::Char('b') => self.perform_open_backups(BackupScope::Overall),
                 _ => {}
             }
             return;
@@ -2007,20 +2024,100 @@ impl App {
             _ => {}
         }
 
+        // List zone modifier-based actions
+        if (alt && key.code == KeyCode::Char('b') && !shift) || key.code == KeyCode::Char('∫') {
+            let selected_key = self
+                .filtered_entries()
+                .get(self.state.selected_index)
+                .map(|e| e.key.clone());
+            let scope = match selected_key {
+                Some(k) if !k.trim().is_empty() => BackupScope::Key(k),
+                _ => BackupScope::Overall,
+            };
+            self.perform_open_backups(scope);
+            return;
+        }
+        if (ctrl && matches!(key.code, KeyCode::Char('v' | 'V')))
+            || (alt && matches!(key.code, KeyCode::Char('v' | 'V')))
+            || key.code == KeyCode::Char('√')
+        {
+            if let Some((id, _, _)) = self.selected_entry_id_and_binary() {
+                self.open_value_modal(id, ModalSub::View);
+            }
+            return;
+        }
+        if alt && matches!(key.code, KeyCode::Char('n' | 'N')) {
+            self.begin_edit(EditingField::Name);
+            return;
+        }
+        if ctrl && matches!(key.code, KeyCode::Char('y' | 'Y')) {
+            if let Some((_, binary, value)) = self.selected_entry_id_and_binary() {
+                if binary {
+                    self.set_info("Binary value cannot be copied as text.");
+                } else {
+                    self.copy_to_clipboard(&value, "value");
+                }
+            }
+            return;
+        }
+        if (alt && matches!(key.code, KeyCode::Char('a' | 'A'))) || key.code == KeyCode::Char('å')
+        {
+            if !self.state.filter.is_empty() {
+                self.dispatch(Action::SetFilter(String::new()));
+            }
+            self.dispatch(Action::AddEntry);
+            if let Mode::EditName { entry_id } = &self.state.mode {
+                let key_str = self
+                    .state
+                    .entries
+                    .iter()
+                    .find(|e| e.id == *entry_id)
+                    .map(|e| e.key.clone())
+                    .unwrap_or_default();
+                self.text_field = Some(TextFieldState::new(key_str));
+            }
+            return;
+        }
+        if ctrl && matches!(key.code, KeyCode::Char('d' | 'D')) {
+            if let Some((id, _, _)) = self.selected_entry_id_and_binary() {
+                self.dispatch(Action::DeleteEntry(id));
+            }
+            return;
+        }
+        if (alt && matches!(key.code, KeyCode::Char('d' | 'D'))) || key.code == KeyCode::Char('∂')
+        {
+            let filtered = self.filtered_entries();
+            if let Some(entry) = filtered.get(self.state.selected_index) {
+                let orig = entry
+                    .original_key
+                    .as_deref()
+                    .and_then(|ok| self.state.original.iter().find(|o| o.key == ok));
+                let has_change = match orig {
+                    None => true,
+                    Some(o) => o.key != entry.key || (!entry.binary && o.value != entry.value),
+                };
+                if has_change {
+                    let id = entry.id.clone();
+                    self.key_diff_scroll = 0;
+                    self.dispatch(Action::OpenKeyDiff(id));
+                } else {
+                    self.set_info(format!("No unsaved changes for \"{}\".", entry.key));
+                }
+            }
+            return;
+        }
+        if alt && key.code == KeyCode::Char('[') {
+            self.dispatch(Action::AdjustNameColumn(-1));
+            return;
+        }
+        if alt && key.code == KeyCode::Char(']') {
+            self.dispatch(Action::AdjustNameColumn(1));
+            return;
+        }
+
         // List zone
         match key.code {
-            KeyCode::Char('b') => {
-                let selected_key = self
-                    .filtered_entries()
-                    .get(self.state.selected_index)
-                    .map(|e| e.key.clone());
-                let scope = match selected_key {
-                    Some(k) if !k.trim().is_empty() => BackupScope::Key(k),
-                    _ => BackupScope::Overall,
-                };
-                self.perform_open_backups(scope);
-            }
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            KeyCode::Enter if shift => {
                 self.begin_edit(EditingField::Name);
             }
             KeyCode::Enter => {
@@ -2034,15 +2131,10 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('v') => {
-                if let Some((id, _, _)) = self.selected_entry_id_and_binary() {
-                    self.open_value_modal(id, ModalSub::View);
-                }
-            }
-            KeyCode::Char('n') | KeyCode::F(2) => {
+            KeyCode::F(2) => {
                 self.begin_edit(EditingField::Name);
             }
-            KeyCode::Char('k') => {
+            KeyCode::Char('k') if no_ctrl_alt => {
                 if self.state.selected_index == 0 || count == 0 {
                     self.dispatch(Action::FocusZone(FocusZone::Toolbar));
                 } else {
@@ -2052,66 +2144,16 @@ impl App {
                     });
                 }
             }
-            KeyCode::Char('j') => {
+            KeyCode::Char('j') if no_ctrl_alt => {
                 self.dispatch(Action::ListMove {
                     delta: 1,
                     count: Some(count),
                 });
             }
-            KeyCode::Char('y') => {
-                if let Some((_, binary, value)) = self.selected_entry_id_and_binary() {
-                    if binary {
-                        self.set_info("Binary value cannot be copied as text.");
-                    } else {
-                        self.copy_to_clipboard(&value, "value");
-                    }
-                }
-            }
-            KeyCode::Char('a') => {
-                if !self.state.filter.is_empty() {
-                    self.dispatch(Action::SetFilter(String::new()));
-                }
-                self.dispatch(Action::AddEntry);
-                if let Mode::EditName { entry_id } = &self.state.mode {
-                    let key_str = self
-                        .state
-                        .entries
-                        .iter()
-                        .find(|e| e.id == *entry_id)
-                        .map(|e| e.key.clone())
-                        .unwrap_or_default();
-                    self.text_field = Some(TextFieldState::new(key_str));
-                }
-            }
-            KeyCode::Char('d' | 'D') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if let Some((id, _, _)) = self.selected_entry_id_and_binary() {
-                    self.dispatch(Action::DeleteEntry(id));
-                }
-            }
-            KeyCode::Char('d') => {
-                let filtered = self.filtered_entries();
-                if let Some(entry) = filtered.get(self.state.selected_index) {
-                    let orig = entry
-                        .original_key
-                        .as_deref()
-                        .and_then(|ok| self.state.original.iter().find(|o| o.key == ok));
-                    let has_change = match orig {
-                        None => true,
-                        Some(o) => o.key != entry.key || (!entry.binary && o.value != entry.value),
-                    };
-                    if has_change {
-                        let id = entry.id.clone();
-                        self.key_diff_scroll = 0;
-                        self.dispatch(Action::OpenKeyDiff(id));
-                    } else {
-                        self.set_info(format!("No unsaved changes for \"{}\".", entry.key));
-                    }
-                }
-            }
-            KeyCode::Char('[') | KeyCode::Char('<') => {
+            KeyCode::Char('<') if no_ctrl_alt => {
                 self.dispatch(Action::AdjustNameColumn(-1));
             }
-            KeyCode::Char(']') | KeyCode::Char('>') => {
+            KeyCode::Char('>') if no_ctrl_alt => {
                 self.dispatch(Action::AdjustNameColumn(1));
             }
             _ => {}
@@ -2178,14 +2220,14 @@ impl App {
         let help = if matches!(self.state.mode, Mode::Browse) {
             if self.state.focus_zone == FocusZone::Toolbar {
                 if cfg!(target_os = "macos") {
-                    "←/→ select · Enter open · Tab/↓ list · B backups · E export · I import · s save · ⌥h mask · ? help · ^q quit"
+                    "←/→ select · Enter open · Tab/↓ list · ⌥⇧B backups · ^o export · ^g import · ⌥s save · ⌥h mask · ? help · ^q quit"
                 } else {
-                    "←/→ select · Enter open · Tab/↓ list · B backups · E export · I import · s save · Alt+h mask · ? help · ^q quit"
+                    "←/→ select · Enter open · Tab/↓ list · Alt+Shift+B backups · ^o export · ^g import · Alt+s save · Alt+h mask · ? help · ^q quit"
                 }
             } else if cfg!(target_os = "macos") {
-                "↑/↓ row · Enter edit · v view · ⇧Enter key · d diff · ^d del · y copy · b/B backups · E export · I import · / search · a add · s save · ⌥h mask · ^q quit"
+                "↑/↓ row · Enter edit · ^v view · ⇧Enter key · ⌥d diff · ^d del · ^y copy · ⌥b/⌥⇧B backups · ^o export · ^g import · / search · ⌥a add · ⌥s save · ⌥h mask · ^q quit"
             } else {
-                "↑/↓ row · Enter edit · v view · F2/n key · d diff · ^d del · y copy · b/B backups · E export · I import · / search · a add · s save · Alt+h mask · ^q quit"
+                "↑/↓ row · Enter edit · ^v view · F2/Alt+n key · Alt+d diff · ^d del · ^y copy · Alt+b/Alt+Shift+B backups · ^o export · ^g import · / search · Alt+a add · Alt+s save · Alt+h mask · ^q quit"
             }
         } else {
             ""
@@ -2989,18 +3031,251 @@ mod tests {
         app.handle_browse_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(app.state.focus_zone, FocusZone::List);
 
-        // H / Option+H rotates mask mode: Smart -> Reveal -> HideAll -> Smart
+        // Alt+h / Option+h ('˙') rotates mask mode: Smart -> Reveal -> HideAll -> Smart
         assert_eq!(app.state.mask_mode, MaskMode::Smart);
-        app.handle_browse_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::SHIFT));
+        app.handle_browse_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT));
         assert_eq!(app.state.mask_mode, MaskMode::Reveal);
-        app.handle_browse_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::SHIFT));
+        app.handle_browse_key(KeyEvent::new(KeyCode::Char('˙'), KeyModifiers::NONE));
         assert_eq!(app.state.mask_mode, MaskMode::HideAll);
+        app.handle_browse_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::ALT));
+        assert_eq!(app.state.mask_mode, MaskMode::Smart);
+
+        // Bare 'H' (ANSI CSI Home trailing byte) must NOT rotate mask mode
         app.handle_browse_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::SHIFT));
+        assert_eq!(app.state.mask_mode, MaskMode::Smart);
+        app.handle_browse_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE));
         assert_eq!(app.state.mask_mode, MaskMode::Smart);
 
         // Shift+Enter edits the key name
         app.handle_browse_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         assert!(matches!(app.state.mode, Mode::EditName { .. }));
+    }
+
+    #[test]
+    fn browse_modifier_keybindings_and_csi_safety() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        app.dispatch(Action::LoadedSecret {
+            loaded: LoadedSecret {
+                name: "app".to_string(),
+                namespace: "default".to_string(),
+                secret_type: "Opaque".to_string(),
+                resource_version: Some("1".to_string()),
+                entries: vec![
+                    Entry {
+                        id: "e1".to_string(),
+                        key: "ALPHA".to_string(),
+                        value: "one".to_string(),
+                        original_key: Some("ALPHA".to_string()),
+                        binary: false,
+                        raw_bytes: None,
+                    },
+                    Entry {
+                        id: "e2".to_string(),
+                        key: "BETA".to_string(),
+                        value: "two".to_string(),
+                        original_key: Some("BETA".to_string()),
+                        binary: false,
+                        raw_bytes: None,
+                    },
+                ],
+            },
+            focus_list: true,
+        });
+
+        // Bare CSI trap and action keys do NOTHING in Browse mode (List focus)
+        let before_cols = app.state.name_column_offset;
+        for bare in [
+            'B', 'H', '[', ']', 'E', 'I', 'T', 't', 's', 'r', 'b', 'a', 'n', 'd', 'v', 'y', 'x',
+        ] {
+            app.send_key(
+                KeyEvent::new(KeyCode::Char(bare), KeyModifiers::NONE),
+                (120, 32),
+            );
+            assert_eq!(
+                app.state.mode,
+                Mode::Browse,
+                "bare '{bare}' must not leave Browse mode"
+            );
+            assert_eq!(app.state.mask_mode, MaskMode::Smart);
+            assert_eq!(app.state.name_column_offset, before_cols);
+            assert_eq!(app.state.entries.len(), 2);
+        }
+
+        // Bare 'T' with SHIFT (global shortcut dropped) must NOT open theme select
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('T'), KeyModifiers::SHIFT),
+            (120, 32),
+        );
+        assert_eq!(app.state.mode, Mode::Browse);
+
+        // Vim j/k/h/l ignored when CONTROL or ALT is held
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT),
+            (120, 32),
+        );
+        assert_eq!(app.state.selected_index, 0);
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            (120, 32),
+        );
+        assert_eq!(app.state.selected_index, 0);
+
+        // Ctrl+T opens theme selector
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+            (120, 32),
+        );
+        assert_eq!(app.state.mode, Mode::ThemeSelect);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        // Ctrl+O opens Export, Ctrl+G opens Import
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            (120, 32),
+        );
+        assert_eq!(app.state.mode, Mode::ExportModal);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+            (120, 32),
+        );
+        assert_eq!(app.state.mode, Mode::ImportModal);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        // Ctrl+V, Alt+v, and macOS '√' open ValueModal (View)
+        for ev in [
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('√'), KeyModifiers::NONE),
+        ] {
+            app.send_key(ev, (120, 32));
+            assert!(matches!(
+                app.state.mode,
+                Mode::ValueModal {
+                    sub: ModalSub::View,
+                    ..
+                }
+            ));
+            app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+        }
+
+        // Alt+n opens EditName
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT),
+            (120, 32),
+        );
+        assert!(matches!(app.state.mode, Mode::EditName { .. }));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        // Alt+a and 'å' add entry
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT),
+            (120, 32),
+        );
+        assert!(matches!(app.state.mode, Mode::EditName { .. }));
+        assert_eq!(app.state.entries.len(), 3);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+        app.dispatch(Action::Undo);
+        assert_eq!(app.state.entries.len(), 2);
+
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('å'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        assert!(matches!(app.state.mode, Mode::EditName { .. }));
+        assert_eq!(app.state.entries.len(), 3);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+        app.dispatch(Action::Undo);
+
+        // Alt+[ / Alt+] resize NAME column
+        let c0 = app.state.name_column_offset;
+        app.send_key(
+            KeyEvent::new(KeyCode::Char(']'), KeyModifiers::ALT),
+            (120, 32),
+        );
+        assert_eq!(app.state.name_column_offset, c0 + 1);
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('['), KeyModifiers::ALT),
+            (120, 32),
+        );
+        assert_eq!(app.state.name_column_offset, c0);
+
+        // Alt+s / 'ß' open ConfirmSave when dirty (after Alt+d / '∂' view diff)
+        app.dispatch(Action::CommitValue {
+            entry_id: "e1".to_string(),
+            value: "changed".to_string(),
+        });
+        app.send_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), (120, 32));
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT),
+            (120, 32),
+        );
+        assert!(matches!(app.state.mode, Mode::KeyDiff { .. }));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('∂'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        assert!(matches!(app.state.mode, Mode::KeyDiff { .. }));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT),
+            (120, 32),
+        );
+        assert_eq!(app.state.mode, Mode::ConfirmSave);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        assert_eq!(app.state.mode, Mode::ConfirmSave);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        // Ctrl+X opens ConfirmDiscard when dirty
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+            (120, 32),
+        );
+        assert!(matches!(app.state.mode, Mode::ConfirmDiscard { .. }));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        // Alt+r / '®' open ConfirmDiscard (reload) when dirty
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT),
+            (120, 32),
+        );
+        assert!(matches!(app.state.mode, Mode::ConfirmDiscard { .. }));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('®'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        assert!(matches!(app.state.mode, Mode::ConfirmDiscard { .. }));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+
+        // Toolbar bare 'b' must NOT trigger backups
+        app.dispatch(Action::FocusZone(FocusZone::Toolbar));
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert!(!app.state.loading);
+
+        // Toolbar Alt+h ignored by vim 'h' (does not move toolbar index)
+        app.dispatch(Action::ToolbarMove(2));
+        let idx = app.state.toolbar_index;
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT),
+            (120, 32),
+        );
+        assert_eq!(app.state.toolbar_index, idx);
+        assert_eq!(app.state.mask_mode, MaskMode::Reveal);
     }
 
     #[test]

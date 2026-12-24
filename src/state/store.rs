@@ -601,7 +601,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
             state.mode = Mode::Browse;
             state.status = Some(Status {
                 kind: StatusKind::Info,
-                text: "Restored backup into working copy — press s to save.".to_string(),
+                text: "Restored backup into working copy — press Alt+s / ⌥s to save.".to_string(),
             });
         }
         Action::RestoreBackupKey { key, value } => match value {
@@ -637,7 +637,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 }
                 state.status = Some(Status {
                     kind: StatusKind::Info,
-                    text: format!("Staged key \"{key}\" from backup — press s to save."),
+                    text: format!("Staged key \"{key}\" from backup — press Alt+s / ⌥s to save."),
                 });
             }
             None => {
@@ -652,7 +652,9 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 }
                 state.status = Some(Status {
                     kind: StatusKind::Info,
-                    text: format!("Staged removal of \"{key}\" from backup — press s to save."),
+                    text: format!(
+                        "Staged removal of \"{key}\" from backup — press Alt+s / ⌥s to save."
+                    ),
                 });
             }
         },
@@ -707,7 +709,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 };
                 state.status = Some(Status {
                     kind: StatusKind::Info,
-                    text: format!("Imported {summary} — press s to save."),
+                    text: format!("Imported {summary} — press Alt+s / ⌥s to save."),
                 });
             } else {
                 state.mode = Mode::Browse;
@@ -1112,7 +1114,7 @@ mod tests {
         assert_eq!(c.original_key, None);
         assert_eq!(
             state.status.as_ref().unwrap().text,
-            "Imported 1 added, 1 updated — press s to save."
+            "Imported 1 added, 1 updated — press Alt+s / ⌥s to save."
         );
 
         // Single undo reverts entire merge

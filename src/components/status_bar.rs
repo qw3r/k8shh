@@ -28,8 +28,8 @@ fn mode_label(mode: &Mode) -> &'static str {
 
 fn key_color(key: &str, theme: &Theme) -> Color {
     match key {
-        "s" => theme.success,
-        "d" | "x" => theme.error,
+        "Alt+s" | "⌥s" | "s" => theme.success,
+        "Alt+d" | "⌥d" | "^d" | "Ctrl+D" | "^x" | "Ctrl+X" | "d" | "x" => theme.error,
         _ => theme.accent,
     }
 }
