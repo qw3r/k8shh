@@ -1,7 +1,7 @@
 pkgname=k8shh
 pkgver=3.2.0
 pkgrel=1
-pkgdesc="Interactive Kubernetes secret editor (Ratatui TUI)"
+pkgdesc="Interactive Kubernetes secret editor with diff, backups, and import/export"
 arch=('x86_64')
 url="https://github.com/qw3r/k8shh"
 license=('MIT')
