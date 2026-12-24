@@ -105,7 +105,7 @@ jobs:
           Architecture: amd64
           Maintainer: qw3r <qw3r@users.noreply.github.com>
           Homepage: https://github.com/${GITHUB_REPOSITORY}
-          Description: Interactive Kubernetes secret editor (Ratatui TUI)
+          Description: Interactive Kubernetes secret editor with diff, backups, and import/export
            Interactive terminal UI for viewing, diffing, backing up, and editing
            Kubernetes Secret data keys with smart secret masking and JSON editing.
           EOF
@@ -154,7 +154,7 @@ jobs:
           pkgname=k8shh
           pkgver=${version}
           pkgrel=1
-          pkgdesc="Interactive Kubernetes secret editor (Ratatui TUI)"
+          pkgdesc="Interactive Kubernetes secret editor with diff, backups, and import/export"
           arch=('x86_64')
           url="https://github.com/${GITHUB_REPOSITORY}"
           license=('MIT')
@@ -187,7 +187,7 @@ jobs:
           pkgname=k8shh
           pkgver=${version}
           pkgrel=1
-          pkgdesc="Interactive Kubernetes secret editor (Ratatui TUI)"
+          pkgdesc="Interactive Kubernetes secret editor with diff, backups, and import/export"
           arch=('x86_64')
           url="https://github.com/${GITHUB_REPOSITORY}"
           license=('MIT')

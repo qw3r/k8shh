@@ -59,7 +59,7 @@ jobs:
 
           cat > Formula/k8shh.rb <<EOF
           class K8shh < Formula
-            desc "Interactive Kubernetes secret editor (Ratatui TUI)"
+            desc "Interactive Kubernetes secret editor with diff, backups, and import/export"
             homepage "https://github.com/${repo}"
             version "${version}"
             license "MIT"

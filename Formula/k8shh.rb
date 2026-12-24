@@ -1,5 +1,5 @@
 class K8shh < Formula
-  desc "Interactive Kubernetes secret editor (Ratatui TUI)"
+  desc "Interactive Kubernetes secret editor with diff, backups, and import/export"
   homepage "https://github.com/qw3r/k8shh"
   version "3.2.0"
   license "MIT"
