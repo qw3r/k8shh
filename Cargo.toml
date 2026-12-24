@@ -1,6 +1,6 @@
 [package]
 name = "k8shh"
-version = "3.2.0"
+version = "3.3.0"
 edition = "2024"
 description = "Interactive Kubernetes secret editor (Ratatui TUI)."
 
