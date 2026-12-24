@@ -19,6 +19,8 @@ fn mode_label(mode: &Mode) -> &'static str {
         Mode::RestartProgress { .. } => "RESTART",
         Mode::ThemeSelect => "THEME",
         Mode::BackupModal => "BACKUPS",
+        Mode::ExportModal => "EXPORT",
+        Mode::ImportModal => "IMPORT",
         Mode::KeyDiff { .. } => "DIFF",
         Mode::Help => "HELP",
     }

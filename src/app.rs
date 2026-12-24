@@ -23,8 +23,10 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::components::backup_modal::{BackupModalAction, BackupModalState, render_backup_modal};
 use crate::components::diff_confirm_modal::render_diff_confirm_modal;
+use crate::components::export_modal::{ExportModalAction, ExportModalState, render_export_modal};
 use crate::components::filter_bar::{FilterBarProps, render_filter_bar};
 use crate::components::help_modal::render_help_modal;
+use crate::components::import_modal::{ImportModalAction, ImportModalState, render_import_modal};
 use crate::components::key_diff_modal::render_key_diff_modal;
 use crate::components::secret_list::render_secret_list;
 use crate::components::secret_row::EditingField;
@@ -167,6 +169,8 @@ pub struct App {
     select_state: Option<SelectListState>,
     value_modal: Option<ValueModalState>,
     backup_modal: Option<BackupModalState>,
+    export_modal: Option<ExportModalState>,
+    import_modal: Option<ImportModalState>,
     confirm_save_scroll: usize,
     confirm_save_preview_scroll: usize,
     confirm_save_focus_preview: bool,
@@ -219,6 +223,8 @@ impl App {
             select_state: None,
             value_modal: None,
             backup_modal: None,
+            export_modal: None,
+            import_modal: None,
             confirm_save_scroll: 0,
             confirm_save_preview_scroll: 0,
             confirm_save_focus_preview: false,
@@ -296,7 +302,10 @@ impl App {
     fn dispatch(&mut self, action: Action) {
         let track_status = matches!(
             &action,
-            Action::SetStatus(Some(_)) | Action::SavedOk { .. } | Action::ResetEdits
+            Action::SetStatus(Some(_))
+                | Action::SavedOk { .. }
+                | Action::ResetEdits
+                | Action::ImportEntries { .. }
         );
         let clear_status = matches!(&action, Action::SetStatus(None));
 
@@ -1295,6 +1304,16 @@ impl App {
                     bm.paste(text);
                 }
             }
+            Mode::ExportModal => {
+                if let Some(em) = &mut self.export_modal {
+                    em.paste(text);
+                }
+            }
+            Mode::ImportModal => {
+                if let Some(im) = &mut self.import_modal {
+                    im.paste(text);
+                }
+            }
             Mode::Select { .. } | Mode::ThemeSelect => {
                 if let Some(sel) = &mut self.select_state {
                     let cleaned = crate::util::text::sanitize_paste(text, false);
@@ -1439,6 +1458,8 @@ impl App {
                 }
                 | Mode::Select { .. }
                 | Mode::ThemeSelect
+                | Mode::ExportModal
+                | Mode::ImportModal
         ) || self.backup_modal.as_ref().is_some_and(|bm| bm.filtering);
         if !is_text_editing && key.code == KeyCode::Char('T') {
             self.open_theme_select();
@@ -1735,6 +1756,58 @@ impl App {
                     }
                 }
             }
+            Mode::ExportModal => {
+                let action = if let Some(em) = &mut self.export_modal {
+                    em.handle_key(key, &self.state.entries)
+                } else {
+                    ExportModalAction::Cancel
+                };
+                match action {
+                    ExportModalAction::None => {}
+                    ExportModalAction::Cancel => {
+                        self.export_modal = None;
+                        self.dispatch(Action::CloseMode);
+                    }
+                    ExportModalAction::Exported {
+                        path,
+                        exported_count,
+                        skipped_binary,
+                        ..
+                    } => {
+                        self.export_modal = None;
+                        self.dispatch(Action::CloseMode);
+                        let msg = if skipped_binary > 0 {
+                            format!(
+                                "Exported {exported_count} key(s) to {path} ({skipped_binary} binary skipped)."
+                            )
+                        } else {
+                            format!("Exported {exported_count} key(s) to {path}.")
+                        };
+                        self.dispatch(Action::SetStatus(Some(Status {
+                            kind: StatusKind::Success,
+                            text: msg,
+                        })));
+                    }
+                }
+            }
+            Mode::ImportModal => {
+                let action = if let Some(im) = &mut self.import_modal {
+                    im.handle_key(key)
+                } else {
+                    ImportModalAction::Cancel
+                };
+                match action {
+                    ImportModalAction::None => {}
+                    ImportModalAction::Cancel => {
+                        self.import_modal = None;
+                        self.dispatch(Action::CloseMode);
+                    }
+                    ImportModalAction::Imported { entries, .. } => {
+                        self.import_modal = None;
+                        self.dispatch(Action::ImportEntries { entries });
+                    }
+                }
+            }
             Mode::KeyDiff { .. } => match key.code {
                 KeyCode::Esc | KeyCode::Char('d') | KeyCode::Char('q') | KeyCode::Enter => {
                     self.dispatch(Action::CloseMode);
@@ -1829,6 +1902,32 @@ impl App {
             KeyCode::Char('H') => {
                 self.dispatch(Action::CycleMaskMode);
                 self.set_info(format!("Mask mode: {}.", self.state.mask_mode.label()));
+                return;
+            }
+            KeyCode::Char('E')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if let Some(secret_name) = self.state.current_secret.clone() {
+                    self.export_modal = Some(ExportModalState::new(&secret_name));
+                    self.dispatch(Action::OpenExportModal);
+                } else {
+                    self.set_info("No secret loaded to export.");
+                }
+                return;
+            }
+            KeyCode::Char('I')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if self.state.current_secret.is_some() {
+                    self.import_modal = Some(ImportModalState::new());
+                    self.dispatch(Action::OpenImportModal);
+                } else {
+                    self.set_info("No secret loaded to import into.");
+                }
                 return;
             }
             KeyCode::Char('/') => {
@@ -2079,14 +2178,14 @@ impl App {
         let help = if matches!(self.state.mode, Mode::Browse) {
             if self.state.focus_zone == FocusZone::Toolbar {
                 if cfg!(target_os = "macos") {
-                    "←/→ select · Enter open · Tab/↓ list · B backups · s save · ⌥h mask · ? help · ^q quit"
+                    "←/→ select · Enter open · Tab/↓ list · B backups · E export · I import · s save · ⌥h mask · ? help · ^q quit"
                 } else {
-                    "←/→ select · Enter open · Tab/↓ list · B backups · s save · Alt+h mask · ? help · ^q quit"
+                    "←/→ select · Enter open · Tab/↓ list · B backups · E export · I import · s save · Alt+h mask · ? help · ^q quit"
                 }
             } else if cfg!(target_os = "macos") {
-                "↑/↓ row · Enter edit · v view · ⇧Enter key · d diff · ^d del · y copy · b/B backups · / search · a add · s save · ⌥h mask · ^q quit"
+                "↑/↓ row · Enter edit · v view · ⇧Enter key · d diff · ^d del · y copy · b/B backups · E export · I import · / search · a add · s save · ⌥h mask · ^q quit"
             } else {
-                "↑/↓ row · Enter edit · v view · F2/n key · d diff · ^d del · y copy · b/B backups · / search · a add · s save · Alt+h mask · ^q quit"
+                "↑/↓ row · Enter edit · v view · F2/n key · d diff · ^d del · y copy · b/B backups · E export · I import · / search · a add · s save · Alt+h mask · ^q quit"
             }
         } else {
             ""
@@ -2299,6 +2398,20 @@ impl App {
                 if let Some(bm) = &mut self.backup_modal {
                     let rect = centered_rect(middle_area, wide_w, wide_h);
                     render_backup_modal(frame, rect, bm, &self.state.entries, &self.theme);
+                }
+            }
+            Mode::ExportModal => {
+                if let Some(em) = &self.export_modal {
+                    let h = 11u16.min(modal_h).max(6).min(middle_area.height);
+                    let rect = centered_rect(middle_area, modal_w, h);
+                    render_export_modal(frame, rect, em, &self.state.entries, &self.theme);
+                }
+            }
+            Mode::ImportModal => {
+                if let Some(im) = &self.import_modal {
+                    let h = 14u16.min(modal_h).max(6).min(middle_area.height);
+                    let rect = centered_rect(middle_area, modal_w, h);
+                    render_import_modal(frame, rect, im, &self.theme);
                 }
             }
             Mode::KeyDiff { entry_id } => {

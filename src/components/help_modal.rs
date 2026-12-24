@@ -36,6 +36,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("y", "Copy selected value to clipboard (OSC 52)"),
             ("s", "Review diff & save changes to cluster"),
             ("Ctrl+U / Ctrl+R", "Undo / redo last change in list"),
+            ("E", "Export current secret (JSON / .env)"),
+            ("I", "Import secret (JSON / .env)"),
             ("r", "Reload secret from cluster"),
             ("x", "Reset local edits to cluster snapshot"),
         ],

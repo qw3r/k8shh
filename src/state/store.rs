@@ -119,6 +119,8 @@ pub enum Mode {
     RestartProgress { items: Vec<RestartItem> },
     ThemeSelect,
     BackupModal,
+    ExportModal,
+    ImportModal,
     KeyDiff { entry_id: String },
     Help,
 }
@@ -226,6 +228,8 @@ pub enum Action {
     OpenSelect(SelectKind),
     OpenThemeSelect,
     OpenBackupModal,
+    OpenExportModal,
+    OpenImportModal,
     OpenKeyDiff(String),
     OpenHelp,
     CloseMode,
@@ -276,6 +280,9 @@ pub enum Action {
     RestoreBackupKey {
         key: String,
         value: Option<(String, bool, Option<Vec<u8>>)>,
+    },
+    ImportEntries {
+        entries: Vec<Entry>,
     },
 }
 
@@ -384,6 +391,12 @@ pub fn reduce(state: &mut AppState, action: Action) {
         }
         Action::OpenBackupModal => {
             state.mode = Mode::BackupModal;
+        }
+        Action::OpenExportModal => {
+            state.mode = Mode::ExportModal;
+        }
+        Action::OpenImportModal => {
+            state.mode = Mode::ImportModal;
         }
         Action::OpenKeyDiff(entry_id) => {
             state.mode = Mode::KeyDiff { entry_id };
@@ -643,6 +656,67 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 });
             }
         },
+        Action::ImportEntries { entries } => {
+            let prev = state.entries.clone();
+            let mut next = state.entries.clone();
+            let mut added = 0usize;
+            let mut updated = 0usize;
+
+            for imp in entries {
+                if let Some(pos) = next.iter().position(|e| e.key == imp.key) {
+                    if next[pos].value != imp.value
+                        || next[pos].binary != imp.binary
+                        || next[pos].raw_bytes != imp.raw_bytes
+                    {
+                        next[pos].value = imp.value;
+                        next[pos].binary = imp.binary;
+                        next[pos].raw_bytes = imp.raw_bytes;
+                        updated += 1;
+                    }
+                } else {
+                    let already_claimed = next
+                        .iter()
+                        .any(|e| e.original_key.as_deref() == Some(imp.key.as_str()));
+                    let original_key = (!already_claimed
+                        && state.original.iter().any(|o| o.key == imp.key))
+                    .then(|| imp.key.clone());
+                    next.push(Entry {
+                        id: new_entry_id(),
+                        key: imp.key,
+                        value: imp.value,
+                        original_key,
+                        binary: imp.binary,
+                        raw_bytes: imp.raw_bytes,
+                    });
+                    added += 1;
+                }
+            }
+
+            if added > 0 || updated > 0 {
+                next.sort_by(|a, b| a.key.cmp(&b.key));
+                state.undo_stack.push(prev);
+                state.entries = next;
+                state.filter.clear();
+                let max_idx = state.entries.len().saturating_sub(1);
+                state.selected_index = state.selected_index.min(max_idx);
+                state.mode = Mode::Browse;
+                let summary = match (added, updated) {
+                    (a, 0) => format!("{a} added"),
+                    (0, u) => format!("{u} updated"),
+                    (a, u) => format!("{a} added, {u} updated"),
+                };
+                state.status = Some(Status {
+                    kind: StatusKind::Info,
+                    text: format!("Imported {summary} — press s to save."),
+                });
+            } else {
+                state.mode = Mode::Browse;
+                state.status = Some(Status {
+                    kind: StatusKind::Info,
+                    text: "Import matched current secret — no changes applied.".to_string(),
+                });
+            }
+        }
     }
 }
 
@@ -934,5 +1008,187 @@ mod tests {
         assert_eq!(state.entries.len(), 2);
         reduce(&mut state, Action::Redo);
         assert_eq!(state.entries.len(), 3);
+    }
+
+    #[test]
+    fn import_entries_merges_preserves_absent_and_binary_and_uses_single_undo() {
+        let mut state = AppState::default();
+        reduce(
+            &mut state,
+            Action::LoadedSecret {
+                loaded: LoadedSecret {
+                    name: "my-secret".to_string(),
+                    namespace: "default".to_string(),
+                    secret_type: "Opaque".to_string(),
+                    resource_version: Some("10".to_string()),
+                    entries: vec![
+                        Entry {
+                            id: "e1".to_string(),
+                            key: "A".to_string(),
+                            value: "old".to_string(),
+                            original_key: Some("A".to_string()),
+                            binary: false,
+                            raw_bytes: None,
+                        },
+                        Entry {
+                            id: "e2".to_string(),
+                            key: "BIN".to_string(),
+                            value: "[binary: 3 bytes]".to_string(),
+                            original_key: Some("BIN".to_string()),
+                            binary: true,
+                            raw_bytes: Some(vec![0, 1, 2]),
+                        },
+                        Entry {
+                            id: "e3".to_string(),
+                            key: "KEEP".to_string(),
+                            value: "stay".to_string(),
+                            original_key: Some("KEEP".to_string()),
+                            binary: false,
+                            raw_bytes: None,
+                        },
+                    ],
+                },
+                focus_list: true,
+            },
+        );
+        // Set a filter and delete a key then undo so redo stack is non-empty
+        reduce(&mut state, Action::SetFilter("K".to_string()));
+        reduce(&mut state, Action::DeleteEntry("e3".to_string()));
+        reduce(&mut state, Action::Undo);
+        assert!(state.undo_stack.can_redo());
+
+        // Now import updating A, adding C, and restoring original_key on nothing new.
+        // BIN and KEEP are absent and must be preserved.
+        reduce(&mut state, Action::OpenImportModal);
+        reduce(
+            &mut state,
+            Action::ImportEntries {
+                entries: vec![
+                    Entry {
+                        id: "imp1".to_string(),
+                        key: "A".to_string(),
+                        value: "new".to_string(),
+                        original_key: None,
+                        binary: false,
+                        raw_bytes: None,
+                    },
+                    Entry {
+                        id: "imp2".to_string(),
+                        key: "C".to_string(),
+                        value: "three".to_string(),
+                        original_key: None,
+                        binary: false,
+                        raw_bytes: None,
+                    },
+                ],
+            },
+        );
+
+        assert_eq!(state.mode, Mode::Browse);
+        assert!(state.filter.is_empty());
+        assert!(
+            !state.undo_stack.can_redo(),
+            "changing import clears redo stack"
+        );
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .map(|e| e.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["A", "BIN", "C", "KEEP"]
+        );
+        // Updated entry preserves id & original_key
+        let a = state.entries.iter().find(|e| e.key == "A").unwrap();
+        assert_eq!(a.id, "e1");
+        assert_eq!(a.original_key.as_deref(), Some("A"));
+        assert_eq!(a.value, "new");
+        // Binary entry preserved untouched
+        let bin = state.entries.iter().find(|e| e.key == "BIN").unwrap();
+        assert!(bin.binary);
+        assert_eq!(bin.raw_bytes.as_deref(), Some(&[0u8, 1, 2][..]));
+        // Added entry has original_key == None since C not in original
+        let c = state.entries.iter().find(|e| e.key == "C").unwrap();
+        assert_eq!(c.original_key, None);
+        assert_eq!(
+            state.status.as_ref().unwrap().text,
+            "Imported 1 added, 1 updated — press s to save."
+        );
+
+        // Single undo reverts entire merge
+        reduce(&mut state, Action::Undo);
+        assert_eq!(state.entries.len(), 3);
+        assert_eq!(
+            state.entries.iter().find(|e| e.key == "A").unwrap().value,
+            "old"
+        );
+        assert!(state.entries.iter().all(|e| e.key != "C"));
+
+        // Single redo re-applies entire merge
+        reduce(&mut state, Action::Redo);
+        assert_eq!(state.entries.len(), 4);
+        assert_eq!(
+            state.entries.iter().find(|e| e.key == "A").unwrap().value,
+            "new"
+        );
+        assert!(state.entries.iter().any(|e| e.key == "C"));
+
+        // Re-importing identical values is a no-op: does not push undo or clear redo
+        reduce(&mut state, Action::Undo);
+        assert!(state.undo_stack.can_redo());
+        reduce(&mut state, Action::SetFilter("A".to_string()));
+        reduce(
+            &mut state,
+            Action::ImportEntries {
+                entries: vec![Entry {
+                    id: "noop".to_string(),
+                    key: "A".to_string(),
+                    value: "old".to_string(),
+                    original_key: None,
+                    binary: false,
+                    raw_bytes: None,
+                }],
+            },
+        );
+        assert!(
+            state.undo_stack.can_redo(),
+            "no-op import preserves redo stack"
+        );
+        assert_eq!(state.filter, "A", "no-op import preserves filter");
+        assert_eq!(
+            state.status.as_ref().unwrap().text,
+            "Import matched current secret — no changes applied."
+        );
+    }
+
+    #[test]
+    fn import_entries_relinks_original_key_for_previously_deleted_key() {
+        let mut state = AppState::default();
+        reduce(
+            &mut state,
+            Action::LoadedSecret {
+                loaded: sample_loaded(),
+                focus_list: true,
+            },
+        );
+        reduce(&mut state, Action::DeleteEntry("e2".to_string()));
+        assert!(state.entries.iter().all(|e| e.key != "B"));
+
+        reduce(
+            &mut state,
+            Action::ImportEntries {
+                entries: vec![Entry {
+                    id: "imp_b".to_string(),
+                    key: "B".to_string(),
+                    value: "2_restored".to_string(),
+                    original_key: None,
+                    binary: false,
+                    raw_bytes: None,
+                }],
+            },
+        );
+        let b = state.entries.iter().find(|e| e.key == "B").unwrap();
+        assert_eq!(b.original_key.as_deref(), Some("B"));
+        assert_eq!(b.value, "2_restored");
     }
 }
