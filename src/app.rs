@@ -92,6 +92,7 @@ pub enum AppEvent {
         result: Result<Vec<SecretRef>, K8sErr>,
     },
     SecretLoaded {
+        generation: u64,
         namespace: String,
         name: String,
         focus_list: bool,
@@ -145,6 +146,8 @@ pub struct App {
     confirm_save_focus_preview: bool,
     key_diff_scroll: usize,
     help_scroll: usize,
+    loading_ops: usize,
+    load_generation: u64,
 }
 
 impl App {
@@ -193,6 +196,8 @@ impl App {
             confirm_save_focus_preview: false,
             key_diff_scroll: 0,
             help_scroll: 0,
+            loading_ops: 1,
+            load_generation: 0,
         }
     }
 
@@ -276,6 +281,30 @@ impl App {
                 self.status_deadline = Some(Instant::now() + Duration::from_secs(3));
             }
         }
+    }
+
+    fn begin_loading(&mut self, message: Option<String>) {
+        self.loading_ops = self.loading_ops.saturating_add(1);
+        let msg = message.or_else(|| self.state.loading_message.clone());
+        self.dispatch(Action::SetLoading {
+            loading: true,
+            message: msg,
+        });
+    }
+
+    fn end_loading(&mut self) {
+        self.loading_ops = self.loading_ops.saturating_sub(1);
+        if self.loading_ops == 0 {
+            self.dispatch(Action::SetLoading {
+                loading: false,
+                message: None,
+            });
+        }
+    }
+
+    fn next_load_generation(&mut self) -> u64 {
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.load_generation
     }
 
     fn set_error(&mut self, msg: impl Into<String>) {
@@ -398,10 +427,7 @@ impl App {
             return;
         };
         let current_ctx = self.state.current_context.clone();
-        self.dispatch(Action::SetLoading {
-            loading: true,
-            message: None,
-        });
+        self.begin_loading(None);
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let mut guard = client.lock().await;
@@ -424,10 +450,7 @@ impl App {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.dispatch(Action::SetLoading {
-            loading: true,
-            message: None,
-        });
+        self.begin_loading(None);
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let guard = client.lock().await;
@@ -446,10 +469,8 @@ impl App {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.dispatch(Action::SetLoading {
-            loading: true,
-            message: None,
-        });
+        let generation = self.next_load_generation();
+        self.begin_loading(None);
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let guard = client.lock().await;
@@ -458,6 +479,7 @@ impl App {
                 .await
                 .map_err(|e| K8sErr::from_anyhow(&e));
             let _ = tx.send(AppEvent::SecretLoaded {
+                generation,
                 namespace,
                 name,
                 focus_list,
@@ -479,10 +501,7 @@ impl App {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.dispatch(Action::SetLoading {
-            loading: true,
-            message: None,
-        });
+        self.begin_loading(None);
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let mut guard = client.lock().await;
@@ -510,6 +529,7 @@ impl App {
     }
 
     fn perform_select_namespace(&mut self, name: String) {
+        self.next_load_generation();
         self.dispatch(Action::SetCurrentNamespace(Some(name.clone())));
         self.dispatch(Action::ClearSecret);
         self.dispatch(Action::SetSecrets(Vec::new()));
@@ -537,10 +557,7 @@ impl App {
             &self.state.entries,
             self.state.resource_version.as_deref(),
         );
-        self.dispatch(Action::SetLoading {
-            loading: true,
-            message: Some("Saving changes…".to_string()),
-        });
+        self.begin_loading(Some("Saving changes…".to_string()));
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let mut guard = client.lock().await;
@@ -588,10 +605,7 @@ impl App {
             self.set_info("No secret loaded.");
             return;
         };
-        self.dispatch(Action::SetLoading {
-            loading: true,
-            message: Some("Finding deployments…".to_string()),
-        });
+        self.begin_loading(Some("Finding deployments…".to_string()));
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let guard = client.lock().await;
@@ -622,10 +636,7 @@ impl App {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.dispatch(Action::SetLoading {
-            loading: true,
-            message: Some("Loading backups…".to_string()),
-        });
+        self.begin_loading(Some("Loading backups…".to_string()));
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let guard = client.lock().await;
@@ -653,10 +664,7 @@ impl App {
                 context_error,
             } => {
                 self.client = Some(client);
-                self.dispatch(Action::SetLoading {
-                    loading: false,
-                    message: None,
-                });
+                self.end_loading();
                 self.dispatch(Action::SetContexts {
                     contexts,
                     current: current_context.clone(),
@@ -694,42 +702,34 @@ impl App {
                 }
             }
             AppEvent::InitError(msg) => {
-                self.dispatch(Action::SetLoading {
-                    loading: false,
-                    message: None,
-                });
+                self.end_loading();
                 self.set_error(msg);
             }
             AppEvent::NamespacesLoaded(res) => {
-                self.dispatch(Action::SetLoading {
-                    loading: false,
-                    message: None,
-                });
+                self.end_loading();
                 match res {
                     Ok(namespaces) => self.dispatch(Action::SetNamespaces(namespaces)),
                     Err(err) => self.set_auth_or_error(err, RetryAction::LoadNamespaces),
                 }
             }
             AppEvent::SecretsLoaded { namespace, result } => {
-                self.dispatch(Action::SetLoading {
-                    loading: false,
-                    message: None,
-                });
+                self.end_loading();
                 match result {
                     Ok(secrets) => self.dispatch(Action::SetSecrets(secrets)),
                     Err(err) => self.set_auth_or_error(err, RetryAction::LoadSecrets { namespace }),
                 }
             }
             AppEvent::SecretLoaded {
+                generation,
                 namespace,
                 name,
                 focus_list,
                 result,
             } => {
-                self.dispatch(Action::SetLoading {
-                    loading: false,
-                    message: None,
-                });
+                self.end_loading();
+                if generation != self.load_generation {
+                    return;
+                }
                 match result {
                     Ok(loaded) => {
                         let ctx = self.state.current_context.clone();
@@ -755,14 +755,12 @@ impl App {
                 remembered,
                 result,
             } => {
-                self.dispatch(Action::SetLoading {
-                    loading: false,
-                    message: None,
-                });
+                self.end_loading();
                 if let Err(msg) = result {
                     self.set_error(msg);
                     return;
                 }
+                self.next_load_generation();
                 self.dispatch(Action::SetCurrentContext(name));
                 self.dispatch(Action::ClearSecret);
                 self.dispatch(Action::SetSecrets(Vec::new()));
@@ -779,12 +777,10 @@ impl App {
                 }
             }
             AppEvent::SaveCompleted { result } => {
-                self.dispatch(Action::SetLoading {
-                    loading: false,
-                    message: None,
-                });
+                self.end_loading();
                 match result {
                     Ok((loaded, note)) => {
+                        self.next_load_generation();
                         self.dispatch(Action::LoadedSecret {
                             loaded,
                             focus_list: true,
@@ -802,10 +798,7 @@ impl App {
                 secret,
                 result,
             } => {
-                self.dispatch(Action::SetLoading {
-                    loading: false,
-                    message: None,
-                });
+                self.end_loading();
                 match result {
                     Ok(names) if names.is_empty() => {
                         self.set_info("No deployments reference this secret.");
@@ -845,10 +838,7 @@ impl App {
                 scope,
                 result,
             } => {
-                self.dispatch(Action::SetLoading {
-                    loading: false,
-                    message: None,
-                });
+                self.end_loading();
                 match result {
                     Ok(None) => {
                         self.set_info(format!("No backup secret ({secret}-backup) found."));
@@ -987,7 +977,19 @@ impl App {
             RetryAction::LoadNamespaces => self.spawn_load_namespaces(),
             RetryAction::LoadSecrets { namespace } => self.spawn_load_secrets(namespace),
             RetryAction::LoadSecret { namespace, name } => {
-                self.spawn_load_secret(namespace, name, true)
+                if self.dirty() {
+                    let pending = if self.state.current_namespace.as_deref()
+                        == Some(namespace.as_str())
+                        && self.state.current_secret.as_deref() != Some(name.as_str())
+                    {
+                        PendingAction::SelectSecret { name }
+                    } else {
+                        PendingAction::Reload
+                    };
+                    self.dispatch(Action::RequestDiscard(pending));
+                } else {
+                    self.spawn_load_secret(namespace, name, true);
+                }
             }
             RetryAction::Save => self.handle_save(),
             RetryAction::Restart => self.perform_restart(),
@@ -1629,7 +1631,7 @@ impl App {
             }
             Mode::ConfirmDiscard { pending } => match key.code {
                 KeyCode::Esc | KeyCode::Char('n') => self.dispatch(Action::CloseMode),
-                KeyCode::Enter | KeyCode::Char('y') => self.run_pending(pending),
+                KeyCode::Char('y') => self.run_pending(pending),
                 _ => {}
             },
             Mode::AuthError { retry, .. } => match key.code {
@@ -2231,7 +2233,7 @@ impl App {
                 let lines = vec![
                     Line::from(format!("You have unsaved edits. {verb} and lose them?")),
                     Line::from(Span::styled(
-                        "y/Enter confirm · n/Esc cancel",
+                        "y confirm · n/Esc cancel",
                         Style::default().add_modifier(Modifier::DIM),
                     )),
                 ];
@@ -2626,10 +2628,7 @@ mod tests {
     #[test]
     fn vertical_focus_transitions_between_toolbar_and_list() {
         let mut app = App::new();
-        app.dispatch(Action::SetLoading {
-            loading: false,
-            message: None,
-        });
+        app.end_loading();
         app.dispatch(Action::LoadedSecret {
             loaded: LoadedSecret {
                 name: "app".to_string(),
@@ -2700,10 +2699,7 @@ mod tests {
     #[test]
     fn linux_keybindings_repeat_f2_alt_and_uppercase_ctrl() {
         let mut app = App::new();
-        app.dispatch(Action::SetLoading {
-            loading: false,
-            message: None,
-        });
+        app.end_loading();
         app.dispatch(Action::LoadedSecret {
             loaded: LoadedSecret {
                 name: "app".to_string(),
@@ -2769,5 +2765,201 @@ mod tests {
             (100, 30),
         );
         assert_eq!(app.state.entries.len(), 2);
+    }
+
+    fn make_loaded_secret(name: &str, key: &str, value: &str) -> LoadedSecret {
+        LoadedSecret {
+            name: name.to_string(),
+            namespace: "default".to_string(),
+            secret_type: "Opaque".to_string(),
+            resource_version: Some("1".to_string()),
+            entries: vec![Entry {
+                id: "e1".to_string(),
+                key: key.to_string(),
+                value: value.to_string(),
+                original_key: Some(key.to_string()),
+                binary: false,
+                raw_bytes: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn stale_secret_loaded_is_ignored_and_preserves_edits() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        app.dispatch(Action::LoadedSecret {
+            loaded: make_loaded_secret("app", "TOKEN", "orig"),
+            focus_list: true,
+        });
+
+        // Simulate user editing the entry (creating dirty state + undo entry)
+        app.dispatch(Action::CommitValue {
+            entry_id: "e1".to_string(),
+            value: "edited".to_string(),
+        });
+        app.dispatch(Action::OpenHelp);
+        assert!(app.dirty());
+        assert!(app.state.undo_stack.can_undo());
+        assert_eq!(app.state.mode, Mode::Help);
+
+        // Advance generation so `stale_gen` is older than current `load_generation`
+        let stale_gen = app.load_generation;
+        app.next_load_generation();
+        app.begin_loading(None);
+
+        app.handle_event(AppEvent::SecretLoaded {
+            generation: stale_gen,
+            namespace: "default".to_string(),
+            name: "app".to_string(),
+            focus_list: true,
+            result: Ok(make_loaded_secret("app", "TOKEN", "server-old")),
+        });
+
+        // Loading counter must still be decremented even for stale events
+        assert!(!app.state.loading);
+        assert_eq!(app.loading_ops, 0);
+        // Edits, original, undo stack, and mode must be untouched
+        assert!(app.dirty());
+        assert_eq!(app.state.entries[0].value, "edited");
+        assert_eq!(app.state.original[0].value, "orig");
+        assert!(app.state.undo_stack.can_undo());
+        assert_eq!(app.state.mode, Mode::Help);
+    }
+
+    #[test]
+    fn concurrent_loads_keep_loading_true_until_all_finish_including_errors() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        assert!(!app.state.loading);
+        assert_eq!(app.loading_ops, 0);
+
+        // Start 3 concurrent loads: namespaces, secrets, secret
+        let secret_gen = app.next_load_generation();
+        app.begin_loading(None); // namespaces
+        app.begin_loading(None); // secrets
+        app.begin_loading(None); // secret
+        assert!(app.state.loading);
+        assert_eq!(app.loading_ops, 3);
+
+        // First finishes (NamespacesLoaded Ok) -> still loading
+        app.handle_event(AppEvent::NamespacesLoaded(Ok(vec!["default".to_string()])));
+        assert!(app.state.loading);
+        assert_eq!(app.loading_ops, 2);
+
+        // Second finishes (SecretsLoaded Err) -> still loading
+        app.handle_event(AppEvent::SecretsLoaded {
+            namespace: "default".to_string(),
+            result: Err(K8sErr {
+                message: "boom".to_string(),
+                is_auth: false,
+            }),
+        });
+        assert!(app.state.loading);
+        assert_eq!(app.loading_ops, 1);
+
+        // Third finishes (SecretLoaded Ok) -> loading clears
+        app.handle_event(AppEvent::SecretLoaded {
+            generation: secret_gen,
+            namespace: "default".to_string(),
+            name: "app".to_string(),
+            focus_list: false,
+            result: Ok(make_loaded_secret("app", "TOKEN", "val")),
+        });
+        assert!(!app.state.loading);
+        assert_eq!(app.loading_ops, 0);
+        assert_eq!(app.state.entries[0].value, "val");
+    }
+
+    #[test]
+    fn retry_load_secret_when_dirty_prompts_confirm_discard() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        app.dispatch(Action::SetCurrentNamespace(Some("default".to_string())));
+        app.dispatch(Action::LoadedSecret {
+            loaded: make_loaded_secret("app", "TOKEN", "orig"),
+            focus_list: true,
+        });
+        app.dispatch(Action::CommitValue {
+            entry_id: "e1".to_string(),
+            value: "edited".to_string(),
+        });
+        assert!(app.dirty());
+
+        // Trigger AuthError with RetryAction::LoadSecret for the current secret
+        app.set_auth_or_error(
+            K8sErr {
+                message: "Authentication failed.".to_string(),
+                is_auth: true,
+            },
+            RetryAction::LoadSecret {
+                namespace: "default".to_string(),
+                name: "app".to_string(),
+            },
+        );
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+            (100, 30),
+        );
+
+        assert_eq!(
+            app.state.mode,
+            Mode::ConfirmDiscard {
+                pending: PendingAction::Reload
+            }
+        );
+        assert!(!app.state.loading);
+        assert_eq!(app.loading_ops, 0);
+        assert_eq!(app.state.entries[0].value, "edited");
+    }
+
+    #[test]
+    fn confirm_discard_rejects_enter_and_only_discards_on_y() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        app.dispatch(Action::LoadedSecret {
+            loaded: make_loaded_secret("app", "TOKEN", "orig"),
+            focus_list: true,
+        });
+        app.dispatch(Action::CommitValue {
+            entry_id: "e1".to_string(),
+            value: "edited".to_string(),
+        });
+        app.dispatch(Action::RequestDiscard(PendingAction::Reset));
+
+        // Bare Enter must NOT discard edits or close the modal
+        app.send_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), (100, 30));
+        assert_eq!(
+            app.state.mode,
+            Mode::ConfirmDiscard {
+                pending: PendingAction::Reset
+            }
+        );
+        assert!(app.dirty());
+        assert_eq!(app.state.entries[0].value, "edited");
+
+        // 'n' cancels and preserves edits
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert!(app.dirty());
+
+        // Re-open, Esc cancels and preserves edits
+        app.dispatch(Action::RequestDiscard(PendingAction::Reset));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert!(app.dirty());
+
+        // Re-open, 'y' confirms and resets edits
+        app.dispatch(Action::RequestDiscard(PendingAction::Reset));
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert!(!app.dirty());
+        assert_eq!(app.state.entries[0].value, "orig");
     }
 }
