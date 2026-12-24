@@ -15,7 +15,6 @@ The modal SHALL support `View` and `Edit` sub-modes and MUST remember whether it
 - **AND** pressing `Esc` (with valid content) commits the draft and returns to `Browse`
 
 #### Scenario: Opening in View mode and editing
-- **WHEN** the user presses `Ctrl+V` (or fallback `Alt+v` / macOS `√`) on any entry in `Browse` List focus
+- **WHEN** the user presses `v` (or selects `: e v` in the Action Menu) on any entry in `Browse` List focus
 - **THEN** `ValueModal` opens in `View` mode (`opened_from_view = true`)
 - **AND** pressing `e` switches to `Edit`; pressing `Esc` from `Edit` (with valid content) returns to `View` without committing yet
-- **AND** bare `v` in `Browse` List focus does not open `ValueModal`

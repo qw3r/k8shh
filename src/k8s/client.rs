@@ -479,7 +479,7 @@ pub fn describe_error(err: &anyhow::Error) -> String {
     if let Some(kube_err) = err.downcast_ref::<kube::Error>() {
         match kube_err {
             kube::Error::Api(status) if status.code == 409 => {
-                return "Conflict (409): secret was modified in the cluster since it was loaded — press Alt+r / ⌥r to reload."
+                return "Conflict (409): secret was modified in the cluster since it was loaded — press : s r to reload."
                     .to_string();
             }
             kube::Error::Api(status) => {

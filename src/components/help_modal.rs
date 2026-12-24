@@ -17,7 +17,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("↑ / ↓  (j / k)", "Move row selection in secret list"),
             ("PgUp / PgDn / Home / End", "Jump by page or to start/end"),
             ("/", "Search / filter entries by key or value"),
-            ("Alt+[ / Alt+]  (< / >)", "Resize NAME / VALUE column split"),
+            (":", "Open k9s-style Action Menu (which-key popup)"),
             ("Alt+h / ⌥h", "Cycle masking: smart → reveal → hide all"),
             ("Ctrl+T", "Open theme selector"),
             ("?", "Toggle this help cheatsheet"),
@@ -25,33 +25,66 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "Editing & Cluster Actions",
+        "Direct List & Save Keys",
         &[
             ("Enter", "Edit value (opens formatted modal for JSON)"),
+            ("v", "View value in modal (read-only / formatted)"),
+            ("n / F2 / Shift+Enter", "Edit selected key name inline"),
+            ("a", "Add a new secret entry"),
+            ("d", "View diff of selected key (if changed)"),
             (
-                "Ctrl+V  (Alt+v / ⌥v)",
-                "View value in modal (read-only / formatted)",
+                "Delete / Backspace",
+                "Delete selected entry (undo with Ctrl+U)",
             ),
-            ("Shift+Enter / F2 / Alt+n", "Edit selected key name inline"),
-            ("Alt+a / ⌥a", "Add a new secret entry"),
-            ("Alt+d / ⌥d", "View diff of selected key (if changed)"),
-            ("Ctrl+D", "Delete selected entry"),
-            ("Ctrl+Y", "Copy selected value to clipboard (OSC 52)"),
-            ("Alt+s / ⌥s", "Review diff & save changes to cluster"),
+            ("y", "Copy selected value to clipboard (OSC 52)"),
+            ("b", "Open backup history for the selected key"),
+            ("Ctrl+S", "Review diff & save changes to cluster"),
             ("Ctrl+U / Ctrl+R", "Undo / redo last change in list"),
-            ("Ctrl+O", "Export current secret (JSON / .env)"),
-            ("Ctrl+G", "Import secret (JSON / .env)"),
-            ("Alt+r / ⌥r", "Reload secret from cluster"),
-            ("Ctrl+X", "Reset local edits to cluster snapshot"),
+        ],
+    ),
+    (
+        "Action Menu (`:` groups)",
+        &[
+            (
+                ": f  e / i",
+                "File: Export secret / Import secret (JSON / .env)",
+            ),
+            (
+                ": s  s / r / x",
+                "Secret: Save / Reload (menu only) / Reset edits",
+            ),
+            (": s  d / u / R", "Secret: Diff key / Undo / Redo"),
+            (
+                ": b  k / a",
+                "Backups: Key history / All backups for secret",
+            ),
+            (
+                ": e  a / n / y / v / d",
+                "Entry: Add / Rename / Copy / View / Delete",
+            ),
+            (
+                ": v  m / t / r / ?",
+                "View: Mask / Theme / Resize mode / Help",
+            ),
+            ("Bksp / Esc", "Go back to root menu / cancel Action Menu"),
+        ],
+    ),
+    (
+        "Resize Mode (`: v r`)",
+        &[
+            ("← / h", "Shrink NAME column width"),
+            ("→ / l", "Grow NAME column width"),
+            ("Enter / Esc", "Exit Resize mode back to Browse"),
         ],
     ),
     (
         "Backups (<secret>-backup)",
         &[
-            ("Alt+b / ⌥b", "Open backup history for the selected key"),
+            ("b  (: b k)", "Open backup history for the selected key"),
+            (": b a", "Open all backups for the loaded secret"),
             (
                 "Alt+Shift+B / ⌥⇧B",
-                "Open all backups for the loaded secret",
+                "Switch Key → All scope inside Backup modal",
             ),
             ("v", "Cycle diff: vs prev backup / vs current / all keys"),
             ("/", "Search backups affecting a key or value"),
@@ -72,16 +105,6 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+K", "Delete to end of line"),
             ("Ctrl+W / Alt+Bksp", "Delete word left"),
             ("Alt+← / Alt+→", "Jump by word (single-line)"),
-        ],
-    ),
-    (
-        "macOS Option Key Note",
-        &[
-            ("⌥s/r/b/⇧B/h/a/d/v", "Work with or without Option-as-Meta"),
-            (
-                "Shift+Enter / F2",
-                "Recommended for rename (⌥n is a dead key)",
-            ),
         ],
     ),
 ];

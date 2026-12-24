@@ -4,7 +4,7 @@
 The application SHALL support three masking modes—`Smart` (default), `Reveal`, and `HideAll`—and cycle them in the order `Smart → Reveal → HideAll → Smart`. Empty values MUST always render empty in every mode.
 
 #### Scenario: Cycling mask modes via keyboard
-- **WHEN** the user presses `Alt+h` (`⌥h` / `˙` on macOS) outside text-editing modes
+- **WHEN** the user presses `Alt+h` / `Alt+H` / `˙` outside text-editing modes (or selects `: v m` in the Action Menu)
 - **THEN** the mask mode advances `Smart → Reveal → HideAll → Smart`
 - **AND** the toolbar badge updates to ` HIDE: smart `, ` REVEALED `, or ` HIDE: all `
 

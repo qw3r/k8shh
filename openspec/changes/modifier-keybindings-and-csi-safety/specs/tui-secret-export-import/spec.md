@@ -1,12 +1,12 @@
 ## MODIFIED Requirements
 
 ### Requirement: TUI Export Modal with JSON and .env Formats
-The TUI SHALL provide an Export modal opened with `Ctrl+O` in `Browse` mode (when a secret is loaded) that exports the current working copy (`state.entries`) to a user-specified file in **JSON** format (default) or optional **`.env` (shell)** format. Bare `E` MUST NOT open the Export modal.
+The TUI SHALL provide an Export modal opened via `: f e` in the Action Menu (when a secret is loaded) that exports the current working copy (`state.entries`) to a user-specified file in **JSON** format (default) or optional **`.env` (shell)** format. Bare `E` MUST NOT open the Export modal.
 
 #### Scenario: Opening Export modal from Browse mode
-- **WHEN** a secret is loaded and the user presses `Ctrl+O` in `Browse` mode (in either `Toolbar` or `List` focus)
+- **WHEN** a secret is loaded and the user selects `: f e` from the Action Menu in `Browse` mode (in either `Toolbar` or `List` focus)
 - **THEN** the `ExportModal` opens with format defaulting to `JSON` and filename pre-populated from the current secret name (e.g. `<secret>.json`)
-- **WHEN** no secret is loaded and the user presses `Ctrl+O`
+- **WHEN** no secret is loaded and the user selects `: f e`
 - **THEN** the modal does not open and status reads `"No secret loaded to export."`
 
 #### Scenario: Exporting lossless JSON (default)
@@ -26,13 +26,12 @@ The TUI SHALL provide an Export modal opened with `Ctrl+O` in `Browse` mode (whe
 - **THEN** export is blocked with an inline error inside `ExportModal` and no file is written
 
 ### Requirement: TUI Import Modal with Filename Autocomplete
-The TUI SHALL provide an Import modal opened with `Ctrl+G` in `Browse` mode (when a secret is loaded) that prompts for a **JSON** or **`.env`** file path with a directory autocomplete dropdown. Bare `I` MUST NOT open the Import modal.
+The TUI SHALL provide an Import modal opened via `: f i` in the Action Menu (when a secret is loaded) that prompts for a **JSON** or **`.env`** file path with a directory autocomplete dropdown. Bare `I` MUST NOT open the Import modal.
 
 #### Scenario: Opening Import modal from Browse mode
-- **WHEN** a secret is loaded and the user presses `Ctrl+G` in `Browse` mode (in either `Toolbar` or `List` focus)
+- **WHEN** a secret is loaded and the user selects `: f i` from the Action Menu in `Browse` mode (in either `Toolbar` or `List` focus)
 - **THEN** the `ImportModal` opens with a focused filename input and live autocomplete suggestions from the current directory
-- **AND** `Ctrl+O` (export) and `Ctrl+G` (import) avoid `Ctrl+E` (end-of-line), `Ctrl+I`/`Tab` (`0x09`), and macOS Option dead keys (`⌥e`, `⌥i`), while eliminating bare uppercase `Browse` triggers
-- **WHEN** no secret is loaded and the user presses `Ctrl+G`
+- **WHEN** no secret is loaded and the user selects `: f i`
 - **THEN** the modal does not open and status reads `"No secret loaded to import into."`
 
 #### Scenario: Autocomplete navigation and completion
@@ -58,7 +57,7 @@ Importing a valid JSON or `.env` file SHALL merge its entries into the current s
 #### Scenario: Merge updates matching keys and adds new keys while preserving absent keys
 - **WHEN** a valid JSON or `.env` file containing keys `A` (new value) and `C` (new key) is imported into a secret containing `A` (old value) and `B`
 - **THEN** `A` is updated in place (preserving its entry ID and `original_key`), `C` is added, and `B` remains untouched (including binary keys absent from a `.env` file)
-- **AND** entries are sorted by key, the previous snapshot is pushed onto `undo_stack` once, `filter` is cleared, `ImportModal` closes, and status summarizes the added and updated counts reminding the user to press `Alt+s` to save
+- **AND** entries are sorted by key, the previous snapshot is pushed onto `undo_stack` once, `filter` is cleared, `ImportModal` closes, and status summarizes the added and updated counts reminding the user to press `Ctrl+S` (or `: s s`) to save
 
 #### Scenario: Re-importing an identical JSON or .env export is a no-op
 - **WHEN** a valid JSON export of the current secret or a valid `.env` export of the current secret's text entries is imported back into the same secret
@@ -71,4 +70,4 @@ Importing a valid JSON or `.env` file SHALL merge its entries into the current s
 
 #### Scenario: No cluster writes occur during import
 - **WHEN** a file is imported
-- **THEN** no Kubernetes API write or patch is issued until the user explicitly triggers Save (`Alt+s` / `ß`) and confirms in `ConfirmSave`
+- **THEN** no Kubernetes API write or patch is issued until the user explicitly triggers Save (`Ctrl+S` or `: s s`) and confirms in `ConfirmSave`

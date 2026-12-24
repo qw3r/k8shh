@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Key-Scoped Deduplicated Backup History
-Pressing `Alt+b` (or macOS `∫`) on a named entry in `Browse` List focus SHALL open `BackupModal` in key scope, deduplicating consecutive unchanged snapshots into `Added` (`+`), `Modified` (`~`), and `Removed` (`-`) change points. Bare `b` MUST NOT open `BackupModal`.
+Pressing lowercase `b` (or `: b k` via the Action Menu) on a named entry in `Browse` List focus SHALL open `BackupModal` in key scope, deduplicating consecutive unchanged snapshots into `Added` (`+`), `Modified` (`~`), and `Removed` (`-`) change points. Bare `b` MUST be guarded with `!CONTROL && !ALT`.
 
 #### Scenario: Key history layout and switching to overall view
 - **WHEN** `BackupModal` opens in `Key` scope
@@ -11,7 +11,7 @@ Pressing `Alt+b` (or macOS `∫`) on a named entry in `Browse` List focus SHALL 
 - **AND** pressing bare `B` inside `BackupModal` does not switch scope (avoiding the `ESC [ B` split-escape trap)
 
 ### Requirement: Overall Backup Browser, View Modes, and Detail Inspection
-Pressing `Alt+Shift+B` (or macOS `ı`, or activating the toolbar `Backups` button) SHALL open `BackupModal` in overall scope, displaying snapshots newest-first with summary diff badges and three cyclable right-pane view modes. Bare `B` (and bare `b` in Toolbar focus) MUST NOT open `BackupModal`.
+Selecting `: b a` in the Action Menu (or activating the toolbar `Backups` button) SHALL open `BackupModal` in overall scope, displaying snapshots newest-first with summary diff badges and three cyclable right-pane view modes. Bare `B` MUST NOT open `BackupModal` in `Browse` mode or switch scope in `BackupModal`.
 
 #### Scenario: Cycling view modes and inspecting a key
 - **WHEN** `BackupModal` is in `Overall` scope
@@ -31,6 +31,6 @@ Pressing `Alt+Shift+B` (or macOS `ı`, or activating the toolbar `Backups` butto
 - **WHEN** the user presses `r` (or `Enter` on Key-scope left pane)
 - **THEN** the selected key's value (or removal) is staged into the working copy (undoable) while keeping `BackupModal` open
 - **WHEN** the user presses `R` in `Overall` scope
-- **THEN** the entire selected snapshot is materialized into the working copy, the modal closes, and no cluster write occurs until `Save` (`Alt+s` / `ß`)
+- **THEN** the entire selected snapshot is materialized into the working copy, the modal closes, and no cluster write occurs until `Save` (`Ctrl+S` or `: s s`)
 - **WHEN** the user presses `y` on a non-binary backup value
 - **THEN** the value is copied via OSC 52

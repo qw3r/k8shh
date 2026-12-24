@@ -10,6 +10,8 @@ use crate::theme::Theme;
 fn mode_label(mode: &Mode) -> &'static str {
     match mode {
         Mode::Browse => "NORMAL",
+        Mode::ActionMenu { .. } => "ACTION",
+        Mode::Resize => "RESIZE",
         Mode::Filter => "FILTER",
         Mode::Select { .. } => "SELECT",
         Mode::EditName { .. } | Mode::EditValue { .. } => "EDIT",
@@ -28,8 +30,8 @@ fn mode_label(mode: &Mode) -> &'static str {
 
 fn key_color(key: &str, theme: &Theme) -> Color {
     match key {
-        "Alt+s" | "⌥s" | "s" => theme.success,
-        "Alt+d" | "⌥d" | "^d" | "Ctrl+D" | "^x" | "Ctrl+X" | "d" | "x" => theme.error,
+        "Ctrl+S" | "^s" | "s" => theme.success,
+        "Del" | "Bksp" | "d" | "x" | "^d" | "Ctrl+D" | "^x" | "Ctrl+X" => theme.error,
         _ => theme.accent,
     }
 }

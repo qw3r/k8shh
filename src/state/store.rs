@@ -104,10 +104,22 @@ pub enum ModalSub {
     Edit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionMenuGroup {
+    Root,
+    File,
+    Secret,
+    Backups,
+    Entry,
+    View,
+}
+
 /// Overlay / editing state machine. Only the active mode consumes input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Browse,
+    ActionMenu { group: ActionMenuGroup },
+    Resize,
     Filter,
     Select { which: SelectKind },
     EditName { entry_id: String },
@@ -224,6 +236,8 @@ pub enum Action {
     },
     SetFilter(String),
     OpenFilter,
+    OpenActionMenu(ActionMenuGroup),
+    OpenResize,
     SetViewportRows(usize),
     OpenSelect(SelectKind),
     OpenThemeSelect,
@@ -379,6 +393,13 @@ pub fn reduce(state: &mut AppState, action: Action) {
         Action::OpenFilter => {
             state.focus_zone = FocusZone::List;
             state.mode = Mode::Filter;
+        }
+        Action::OpenActionMenu(group) => {
+            state.mode = Mode::ActionMenu { group };
+        }
+        Action::OpenResize => {
+            state.status = None;
+            state.mode = Mode::Resize;
         }
         Action::SetViewportRows(rows) => {
             state.viewport_rows = rows.max(1);
@@ -601,7 +622,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
             state.mode = Mode::Browse;
             state.status = Some(Status {
                 kind: StatusKind::Info,
-                text: "Restored backup into working copy — press Alt+s / ⌥s to save.".to_string(),
+                text: "Restored backup into working copy — press Ctrl+S to save.".to_string(),
             });
         }
         Action::RestoreBackupKey { key, value } => match value {
@@ -637,7 +658,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 }
                 state.status = Some(Status {
                     kind: StatusKind::Info,
-                    text: format!("Staged key \"{key}\" from backup — press Alt+s / ⌥s to save."),
+                    text: format!("Staged key \"{key}\" from backup — press Ctrl+S to save."),
                 });
             }
             None => {
@@ -653,7 +674,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 state.status = Some(Status {
                     kind: StatusKind::Info,
                     text: format!(
-                        "Staged removal of \"{key}\" from backup — press Alt+s / ⌥s to save."
+                        "Staged removal of \"{key}\" from backup — press Ctrl+S to save."
                     ),
                 });
             }
@@ -709,7 +730,7 @@ pub fn reduce(state: &mut AppState, action: Action) {
                 };
                 state.status = Some(Status {
                     kind: StatusKind::Info,
-                    text: format!("Imported {summary} — press Alt+s / ⌥s to save."),
+                    text: format!("Imported {summary} — press Ctrl+S to save."),
                 });
             } else {
                 state.mode = Mode::Browse;
@@ -1114,7 +1135,7 @@ mod tests {
         assert_eq!(c.original_key, None);
         assert_eq!(
             state.status.as_ref().unwrap().text,
-            "Imported 1 added, 1 updated — press Alt+s / ⌥s to save."
+            "Imported 1 added, 1 updated — press Ctrl+S to save."
         );
 
         // Single undo reverts entire merge
