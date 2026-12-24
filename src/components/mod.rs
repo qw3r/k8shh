@@ -1,6 +1,7 @@
 pub mod action_menu;
 pub mod backup_modal;
 pub mod diff_confirm_modal;
+pub mod edit_confirm_modal;
 pub mod export_modal;
 pub mod filter_bar;
 pub mod help_modal;

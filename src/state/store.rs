@@ -105,6 +105,13 @@ pub enum ModalSub {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditExitTarget {
+    Name,
+    Value,
+    ValueModal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionMenuGroup {
     Root,
     File,
@@ -118,22 +125,48 @@ pub enum ActionMenuGroup {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Browse,
-    ActionMenu { group: ActionMenuGroup },
+    ActionMenu {
+        group: ActionMenuGroup,
+    },
     Resize,
     Filter,
-    Select { which: SelectKind },
-    EditName { entry_id: String },
-    EditValue { entry_id: String },
-    ValueModal { entry_id: String, sub: ModalSub },
+    Select {
+        which: SelectKind,
+    },
+    EditName {
+        entry_id: String,
+    },
+    EditValue {
+        entry_id: String,
+    },
+    ValueModal {
+        entry_id: String,
+        sub: ModalSub,
+    },
     ConfirmSave,
-    ConfirmDiscard { pending: PendingAction },
-    AuthError { message: String, retry: RetryAction },
-    RestartProgress { items: Vec<RestartItem> },
+    ConfirmDiscard {
+        pending: PendingAction,
+    },
+    ConfirmEditExit {
+        entry_id: String,
+        target: EditExitTarget,
+        old_text: String,
+        new_text: String,
+    },
+    AuthError {
+        message: String,
+        retry: RetryAction,
+    },
+    RestartProgress {
+        items: Vec<RestartItem>,
+    },
     ThemeSelect,
     BackupModal,
     ExportModal,
     ImportModal,
-    KeyDiff { entry_id: String },
+    KeyDiff {
+        entry_id: String,
+    },
     Help,
 }
 
@@ -275,6 +308,12 @@ pub enum Action {
     },
     ResetEdits,
     RequestDiscard(PendingAction),
+    RequestEditExitConfirm {
+        entry_id: String,
+        target: EditExitTarget,
+        old_text: String,
+        new_text: String,
+    },
     ShowAuthError {
         message: String,
         retry: RetryAction,
@@ -553,6 +592,19 @@ pub fn reduce(state: &mut AppState, action: Action) {
         }
         Action::RequestDiscard(pending) => {
             state.mode = Mode::ConfirmDiscard { pending };
+        }
+        Action::RequestEditExitConfirm {
+            entry_id,
+            target,
+            old_text,
+            new_text,
+        } => {
+            state.mode = Mode::ConfirmEditExit {
+                entry_id,
+                target,
+                old_text,
+                new_text,
+            };
         }
         Action::ShowAuthError { message, retry } => {
             state.mode = Mode::AuthError { message, retry };

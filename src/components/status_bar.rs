@@ -16,7 +16,7 @@ fn mode_label(mode: &Mode) -> &'static str {
         Mode::Select { .. } => "SELECT",
         Mode::EditName { .. } | Mode::EditValue { .. } => "EDIT",
         Mode::ValueModal { .. } => "VALUE",
-        Mode::ConfirmSave | Mode::ConfirmDiscard { .. } => "CONFIRM",
+        Mode::ConfirmSave | Mode::ConfirmDiscard { .. } | Mode::ConfirmEditExit { .. } => "CONFIRM",
         Mode::AuthError { .. } => "AUTH",
         Mode::RestartProgress { .. } => "RESTART",
         Mode::ThemeSelect => "THEME",

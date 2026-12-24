@@ -336,9 +336,14 @@ async fn e2e_json_edit_validation_option_f_and_key_diff() {
     assert!(modal.contains("JSON · EDIT"));
     assert!(modal.contains("\"darkMode\": true"));
 
-    // Corrupt JSON by deleting closing '}' -> Esc shows error and stays in Edit mode
+    // Corrupt JSON by deleting closing '}' -> Esc prompts confirm-with-diff;
+    // pressing Keep ('y') validates JSON, shows error, and stays in Edit mode.
     h.key(KeyCode::Backspace).await;
     h.key(KeyCode::Esc).await;
+    assert!(matches!(h.app.state.mode, Mode::ConfirmEditExit { .. }));
+    let confirm = h.screen_text();
+    assert!(confirm.contains("Keep changes?"));
+    h.key(KeyCode::Char('y')).await;
     assert!(matches!(
         h.app.state.mode,
         Mode::ValueModal {

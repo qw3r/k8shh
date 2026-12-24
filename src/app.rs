@@ -24,6 +24,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::components::action_menu::render_action_menu;
 use crate::components::backup_modal::{BackupModalAction, BackupModalState, render_backup_modal};
 use crate::components::diff_confirm_modal::render_diff_confirm_modal;
+use crate::components::edit_confirm_modal::{EditConfirmButton, render_edit_confirm_modal};
 use crate::components::export_modal::{ExportModalAction, ExportModalState, render_export_modal};
 use crate::components::filter_bar::{FilterBarProps, render_filter_bar};
 use crate::components::help_modal::render_help_modal;
@@ -53,9 +54,9 @@ use crate::state::persistence::{
     save_last_selection,
 };
 use crate::state::store::{
-    Action, ActionMenuGroup, AppState, FocusZone, ModalSub, Mode, PendingAction, RestartItem,
-    RestartStatus, RetryAction, SelectKind, Status, StatusKind, TOOLBAR_CONTROLS, ToolbarControl,
-    reduce,
+    Action, ActionMenuGroup, AppState, EditExitTarget, FocusZone, ModalSub, Mode, PendingAction,
+    RestartItem, RestartStatus, RetryAction, SelectKind, Status, StatusKind, TOOLBAR_CONTROLS,
+    ToolbarControl, reduce,
 };
 use crate::theme::{THEME_NAMES, Theme, apply_theme, resolve_theme};
 use crate::util::clipboard::copy_osc52;
@@ -179,6 +180,8 @@ pub struct App {
     key_diff_scroll: usize,
     help_scroll: usize,
     auth_error_focus: AuthErrorButton,
+    edit_confirm_focus: EditConfirmButton,
+    edit_confirm_scroll: usize,
     needs_clear: bool,
     loading_ops: usize,
     load_generation: u64,
@@ -233,6 +236,8 @@ impl App {
             key_diff_scroll: 0,
             help_scroll: 0,
             auth_error_focus: AuthErrorButton::SignIn,
+            edit_confirm_focus: EditConfirmButton::Keep,
+            edit_confirm_scroll: 0,
             needs_clear: false,
             loading_ops: 1,
             load_generation: 0,
@@ -1239,6 +1244,138 @@ impl App {
         }
     }
 
+    fn open_edit_exit_confirm(
+        &mut self,
+        entry_id: String,
+        target: EditExitTarget,
+        old_text: String,
+        new_text: String,
+    ) {
+        self.edit_confirm_focus = EditConfirmButton::Keep;
+        self.edit_confirm_scroll = 0;
+        self.dispatch(Action::RequestEditExitConfirm {
+            entry_id,
+            target,
+            old_text,
+            new_text,
+        });
+    }
+
+    fn resume_edit_exit(&mut self, entry_id: String, target: EditExitTarget) {
+        match target {
+            EditExitTarget::Name => {
+                self.dispatch(Action::BeginEditName(entry_id));
+            }
+            EditExitTarget::Value => {
+                self.dispatch(Action::BeginEditValue(entry_id));
+            }
+            EditExitTarget::ValueModal => {
+                self.dispatch(Action::OpenValueModal {
+                    entry_id,
+                    sub: ModalSub::Edit,
+                });
+            }
+        }
+    }
+
+    fn discard_edit_exit(&mut self, entry_id: String, target: EditExitTarget) {
+        match target {
+            EditExitTarget::Name => {
+                self.text_field = None;
+                let should_delete = self
+                    .state
+                    .entries
+                    .iter()
+                    .find(|e| e.id == entry_id)
+                    .is_some_and(|e| e.original_key.is_none() && e.key.trim().is_empty());
+                if should_delete {
+                    self.dispatch(Action::DeleteEntry(entry_id));
+                } else {
+                    self.dispatch(Action::CloseMode);
+                }
+            }
+            EditExitTarget::Value => {
+                self.text_field = None;
+                self.dispatch(Action::CloseMode);
+            }
+            EditExitTarget::ValueModal => {
+                self.value_modal = None;
+                self.dispatch(Action::CloseMode);
+            }
+        }
+    }
+
+    fn commit_edit_exit(&mut self, entry_id: String, target: EditExitTarget, new_text: String) {
+        match target {
+            EditExitTarget::Name => {
+                if new_text.trim().is_empty() {
+                    self.set_error("Key name cannot be empty.");
+                    self.resume_edit_exit(entry_id, target);
+                    return;
+                }
+                let is_duplicate = self
+                    .state
+                    .entries
+                    .iter()
+                    .any(|e| e.id != entry_id && e.key == new_text);
+                if is_duplicate {
+                    self.set_error(format!("Duplicate key: \"{new_text}\"."));
+                    self.resume_edit_exit(entry_id, target);
+                    return;
+                }
+                self.text_field = None;
+                self.dispatch(Action::CommitName {
+                    entry_id,
+                    key: new_text,
+                });
+            }
+            EditExitTarget::Value => {
+                self.text_field = None;
+                self.dispatch(Action::CommitValue {
+                    entry_id,
+                    value: new_text,
+                });
+            }
+            EditExitTarget::ValueModal => {
+                let result = if let Some(vm) = &mut self.value_modal {
+                    if let Err(msg) = vm.validate_current() {
+                        vm.validation_error = Some(msg);
+                        Err(())
+                    } else {
+                        vm.validation_error = None;
+                        match vm.commit_action() {
+                            Ok(act) => Ok(act),
+                            Err(msg) => {
+                                vm.validation_error = Some(msg);
+                                Err(())
+                            }
+                        }
+                    }
+                } else {
+                    self.dispatch(Action::CloseMode);
+                    return;
+                };
+                match result {
+                    Ok(ValueModalAction::Commit { entry_id, value }) => {
+                        self.value_modal = None;
+                        self.dispatch(Action::CommitValue { entry_id, value });
+                    }
+                    Ok(ValueModalAction::CommitBinary { entry_id, bytes }) => {
+                        self.value_modal = None;
+                        self.dispatch(Action::CommitBinary { entry_id, bytes });
+                    }
+                    Ok(_) => {
+                        self.value_modal = None;
+                        self.dispatch(Action::CloseMode);
+                    }
+                    Err(()) => {
+                        self.resume_edit_exit(entry_id, target);
+                    }
+                }
+            }
+        }
+    }
+
     fn choose_from_list(&mut self, which: SelectKind, name: String) {
         let current = match which {
             SelectKind::Context => self.state.current_context.as_deref(),
@@ -1379,6 +1516,13 @@ impl App {
                     self.key_diff_scroll = self.key_diff_scroll.saturating_add(1);
                 }
             }
+            Mode::ConfirmEditExit { .. } => {
+                if delta < 0 {
+                    self.edit_confirm_scroll = self.edit_confirm_scroll.saturating_sub(1);
+                } else {
+                    self.edit_confirm_scroll = self.edit_confirm_scroll.saturating_add(1);
+                }
+            }
             Mode::ValueModal {
                 sub: ModalSub::View,
                 ..
@@ -1513,44 +1657,72 @@ impl App {
                 }
             }
             Mode::EditName { entry_id } => {
+                let mut cancel_draft = None;
                 if let Some(tf) = &mut self.text_field {
                     match tf.handle_key(key) {
                         TextFieldAction::Submit(k) => {
                             self.text_field = None;
                             self.dispatch(Action::CommitName { entry_id, key: k });
+                            return;
                         }
                         TextFieldAction::Cancel => {
-                            self.text_field = None;
-                            let should_delete = self
-                                .state
-                                .entries
-                                .iter()
-                                .find(|e| e.id == entry_id)
-                                .is_some_and(|e| {
-                                    e.original_key.is_none() && e.key.trim().is_empty()
-                                });
-                            if should_delete {
-                                self.dispatch(Action::DeleteEntry(entry_id));
-                            } else {
-                                self.dispatch(Action::CloseMode);
-                            }
+                            cancel_draft = Some(tf.value.clone());
                         }
                         TextFieldAction::Changed(_) | TextFieldAction::None => {}
                     }
                 }
+                if let Some(new_text) = cancel_draft {
+                    let old_text = self
+                        .state
+                        .entries
+                        .iter()
+                        .find(|e| e.id == entry_id)
+                        .map(|e| e.key.clone())
+                        .unwrap_or_default();
+                    if new_text != old_text {
+                        self.open_edit_exit_confirm(
+                            entry_id,
+                            EditExitTarget::Name,
+                            old_text,
+                            new_text,
+                        );
+                    } else {
+                        self.discard_edit_exit(entry_id, EditExitTarget::Name);
+                    }
+                }
             }
             Mode::EditValue { entry_id } => {
+                let mut cancel_draft = None;
                 if let Some(tf) = &mut self.text_field {
                     match tf.handle_key(key) {
                         TextFieldAction::Submit(v) => {
                             self.text_field = None;
                             self.dispatch(Action::CommitValue { entry_id, value: v });
+                            return;
                         }
                         TextFieldAction::Cancel => {
-                            self.text_field = None;
-                            self.dispatch(Action::CloseMode);
+                            cancel_draft = Some(tf.value.clone());
                         }
                         TextFieldAction::Changed(_) | TextFieldAction::None => {}
+                    }
+                }
+                if let Some(new_text) = cancel_draft {
+                    let old_text = self
+                        .state
+                        .entries
+                        .iter()
+                        .find(|e| e.id == entry_id)
+                        .map(|e| e.value.clone())
+                        .unwrap_or_default();
+                    if new_text != old_text {
+                        self.open_edit_exit_confirm(
+                            entry_id,
+                            EditExitTarget::Value,
+                            old_text,
+                            new_text,
+                        );
+                    } else {
+                        self.discard_edit_exit(entry_id, EditExitTarget::Value);
                     }
                 }
             }
@@ -1615,6 +1787,14 @@ impl App {
                         }
                         ValueModalAction::Copy(val) => {
                             self.copy_to_clipboard(&val, "value");
+                        }
+                        ValueModalAction::ConfirmExit { old_text, new_text } => {
+                            self.open_edit_exit_confirm(
+                                entry_id,
+                                EditExitTarget::ValueModal,
+                                old_text,
+                                new_text,
+                            );
                         }
                         ValueModalAction::None => {}
                     }
@@ -1695,6 +1875,52 @@ impl App {
             Mode::ConfirmDiscard { pending } => match key.code {
                 KeyCode::Esc | KeyCode::Char('n') => self.dispatch(Action::CloseMode),
                 KeyCode::Char('y') => self.run_pending(pending),
+                _ => {}
+            },
+            Mode::ConfirmEditExit {
+                entry_id,
+                target,
+                new_text,
+                ..
+            } => match key.code {
+                KeyCode::Tab | KeyCode::Right => {
+                    self.edit_confirm_focus = self.edit_confirm_focus.next();
+                }
+                KeyCode::BackTab | KeyCode::Left => {
+                    self.edit_confirm_focus = self.edit_confirm_focus.prev();
+                }
+                KeyCode::Up => {
+                    self.edit_confirm_scroll = self.edit_confirm_scroll.saturating_sub(1);
+                }
+                KeyCode::Down => {
+                    self.edit_confirm_scroll = self.edit_confirm_scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    self.edit_confirm_scroll = self.edit_confirm_scroll.saturating_sub(8);
+                }
+                KeyCode::PageDown => {
+                    self.edit_confirm_scroll = self.edit_confirm_scroll.saturating_add(8);
+                }
+                KeyCode::Char('y' | 'k') => {
+                    self.commit_edit_exit(entry_id, target, new_text);
+                }
+                KeyCode::Char('d' | 'n') => {
+                    self.discard_edit_exit(entry_id, target);
+                }
+                KeyCode::Esc => {
+                    self.resume_edit_exit(entry_id, target);
+                }
+                KeyCode::Enter => match self.edit_confirm_focus {
+                    EditConfirmButton::Keep => {
+                        self.commit_edit_exit(entry_id, target, new_text);
+                    }
+                    EditConfirmButton::Discard => {
+                        self.discard_edit_exit(entry_id, target);
+                    }
+                    EditConfirmButton::Back => {
+                        self.resume_edit_exit(entry_id, target);
+                    }
+                },
                 _ => {}
             },
             Mode::AuthError { retry, .. } => match key.code {
@@ -2531,6 +2757,48 @@ impl App {
                     )),
                 ];
                 frame.render_widget(Paragraph::new(lines), inner);
+            }
+            Mode::ConfirmEditExit {
+                entry_id,
+                target,
+                old_text,
+                new_text,
+            } => {
+                let (entry_key, is_binary) = self
+                    .state
+                    .entries
+                    .iter()
+                    .find(|e| e.id == *entry_id)
+                    .map(|e| (e.key.as_str(), e.binary))
+                    .unwrap_or(("", false));
+                let is_multiline = *target != EditExitTarget::Name
+                    && (old_text.contains('\n')
+                        || new_text.contains('\n')
+                        || is_json(old_text)
+                        || is_json(new_text));
+                let (w, h) = if is_multiline {
+                    (
+                        wide_w.min(middle_area.width),
+                        wide_h.min(middle_area.height),
+                    )
+                } else {
+                    let h = 10u16.min(middle_area.height);
+                    (modal_w.max(52).min(middle_area.width), h)
+                };
+                let rect = centered_rect(middle_area, w, h);
+                render_edit_confirm_modal(
+                    frame,
+                    rect,
+                    *target,
+                    entry_key,
+                    old_text,
+                    new_text,
+                    is_binary,
+                    self.state.mask_mode,
+                    self.edit_confirm_focus,
+                    &mut self.edit_confirm_scroll,
+                    &self.theme,
+                );
             }
             Mode::AuthError { message, .. } => {
                 self.render_auth_error_modal(frame, middle_area, modal_w, message);
@@ -3636,8 +3904,7 @@ mod tests {
 
         // Render ActionMenu and Resize mode without panicking
         {
-            use ratatui::backend::TestBackend;
-            let backend = TestBackend::new(100, 30);
+            let backend = ratatui::backend::TestBackend::new(100, 30);
             let mut terminal = Terminal::new(backend).unwrap();
 
             app.dispatch(Action::OpenActionMenu(ActionMenuGroup::Root));
@@ -3766,8 +4033,6 @@ mod tests {
 
     #[test]
     fn auth_error_modal_renders_sign_in_button_and_wraps_multiline_output() {
-        use ratatui::backend::TestBackend;
-
         let mut app = App::new_with_mock(true);
         app.end_loading();
         let err = K8sErr {
@@ -3780,7 +4045,7 @@ mod tests {
         assert_eq!(app.auth_error_focus, AuthErrorButton::SignIn);
         assert!(matches!(app.state.mode, Mode::AuthError { .. }));
 
-        let backend = TestBackend::new(100, 30);
+        let backend = ratatui::backend::TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| app.draw_frame(f)).unwrap();
 
@@ -4063,5 +4328,266 @@ mod tests {
         assert_eq!(app.state.mode, Mode::Browse);
         assert!(!app.dirty());
         assert_eq!(app.state.entries[0].value, "orig");
+    }
+
+    fn buffer_text(terminal: &Terminal<ratatui::backend::TestBackend>) -> String {
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn confirm_esc_unchanged_closes_immediately_for_all_editors() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        app.dispatch(Action::LoadedSecret {
+            loaded: make_loaded_secret("app", "LOG_LEVEL", "info"),
+            focus_list: true,
+        });
+
+        // Inline value edit, no change -> closes immediately
+        app.begin_edit(EditingField::Value);
+        assert!(matches!(app.state.mode, Mode::EditValue { .. }));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.state.mode, Mode::Browse);
+
+        // Inline key name edit, no change -> closes immediately
+        app.begin_edit(EditingField::Name);
+        assert!(matches!(app.state.mode, Mode::EditName { .. }));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.state.mode, Mode::Browse);
+
+        // ValueModal opened in Edit mode, no change -> closes immediately
+        app.open_value_modal("e1".to_string(), ModalSub::Edit);
+        assert!(matches!(
+            app.state.mode,
+            Mode::ValueModal {
+                sub: ModalSub::Edit,
+                ..
+            }
+        ));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.state.mode, Mode::Browse);
+    }
+
+    #[test]
+    fn confirm_esc_inline_value_diff_keep_discard_and_back() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        app.dispatch(Action::LoadedSecret {
+            loaded: make_loaded_secret("app", "LOG_LEVEL", "info"),
+            focus_list: true,
+        });
+
+        // Edit value -> "info!", press Esc -> opens ConfirmEditExit with diff
+        app.begin_edit(EditingField::Value);
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert!(matches!(
+            &app.state.mode,
+            Mode::ConfirmEditExit {
+                target: EditExitTarget::Value,
+                old_text,
+                new_text,
+                ..
+            } if old_text == "info" && new_text == "info!"
+        ));
+
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw_frame(f)).unwrap();
+        let screen = buffer_text(&terminal);
+        assert!(screen.contains("Keep changes?"));
+        assert!(screen.contains("- info"));
+        assert!(screen.contains("+ info!"));
+
+        // Esc in confirm modal returns to EditValue with draft intact
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert!(matches!(app.state.mode, Mode::EditValue { .. }));
+        assert_eq!(app.text_field.as_ref().unwrap().value, "info!");
+
+        // Press Esc again, then 'd' discards the edit
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert_eq!(app.state.entries[0].value, "info");
+
+        // Edit again, press Esc, then Tab->Tab->Enter (Back), Esc, Enter (Keep)
+        app.begin_edit(EditingField::Value);
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.edit_confirm_focus, EditConfirmButton::Keep);
+        app.send_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.edit_confirm_focus, EditConfirmButton::Discard);
+        app.send_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.edit_confirm_focus, EditConfirmButton::Back);
+        app.send_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), (100, 30));
+        assert!(matches!(app.state.mode, Mode::EditValue { .. }));
+        assert_eq!(app.text_field.as_ref().unwrap().value, "info2");
+
+        // Press Esc, then 'y' commits the change
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert_eq!(app.state.entries[0].value, "info2");
+    }
+
+    #[test]
+    fn confirm_esc_key_name_diff_keep_discard_and_validation() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        let mut loaded = make_loaded_secret("app", "OLD_KEY", "val");
+        loaded.entries.push(Entry {
+            id: "e2".to_string(),
+            key: "OTHER_KEY".to_string(),
+            value: "v2".to_string(),
+            original_key: Some("OTHER_KEY".to_string()),
+            binary: false,
+            raw_bytes: None,
+        });
+        app.dispatch(Action::LoadedSecret {
+            loaded,
+            focus_list: true,
+        });
+
+        // Rename OLD_KEY -> OLD_KEY2, Esc shows name diff, 'n' discards
+        app.begin_edit(EditingField::Name);
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert!(matches!(
+            &app.state.mode,
+            Mode::ConfirmEditExit {
+                target: EditExitTarget::Name,
+                old_text,
+                new_text,
+                ..
+            } if old_text == "OLD_KEY" && new_text == "OLD_KEY2"
+        ));
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw_frame(f)).unwrap();
+        let screen = buffer_text(&terminal);
+        assert!(screen.contains("- OLD_KEY"));
+        assert!(screen.contains("+ OLD_KEY2"));
+
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert_eq!(app.state.entries[0].key, "OLD_KEY");
+
+        // Rename OLD_KEY -> OTHER_KEY (duplicate), Keep rejects and keeps draft in EditName
+        app.begin_edit(EditingField::Name);
+        app.text_field.as_mut().unwrap().value = "OTHER_KEY".to_string();
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        assert!(matches!(app.state.mode, Mode::EditName { .. }));
+        assert_eq!(app.state.entries[0].key, "OLD_KEY");
+        assert!(
+            app.state
+                .status
+                .as_ref()
+                .is_some_and(|s| s.kind == StatusKind::Error && s.text.contains("Duplicate"))
+        );
+
+        // Fix name to UNIQUE_KEY, Esc -> Enter commits rename
+        app.text_field.as_mut().unwrap().value = "UNIQUE_KEY".to_string();
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        app.send_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), (100, 30));
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert_eq!(app.state.entries[0].key, "UNIQUE_KEY");
+    }
+
+    #[test]
+    fn confirm_esc_value_modal_diff_keep_and_discard() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        app.dispatch(Action::LoadedSecret {
+            loaded: make_loaded_secret("app", "CONFIG_NOTE", "line1\nline2"),
+            focus_list: true,
+        });
+
+        // Open ValueModal in Edit mode, modify draft, Esc -> ConfirmEditExit
+        app.open_value_modal("e1".to_string(), ModalSub::Edit);
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert!(matches!(
+            &app.state.mode,
+            Mode::ConfirmEditExit {
+                target: EditExitTarget::ValueModal,
+                old_text,
+                new_text,
+                ..
+            } if old_text == "line1\nline2" && new_text == "line1\nline2!"
+        ));
+
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw_frame(f)).unwrap();
+        let screen = buffer_text(&terminal);
+        assert!(screen.contains("- line2"));
+        assert!(screen.contains("+ line2!"));
+
+        // Discard restores Browse without modifying entry
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert_eq!(app.state.entries[0].value, "line1\nline2");
+
+        // Open again, modify, Esc -> Back returns to ValueModal Edit with draft intact
+        app.open_value_modal("e1".to_string(), ModalSub::Edit);
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        assert!(matches!(
+            app.state.mode,
+            Mode::ValueModal {
+                sub: ModalSub::Edit,
+                ..
+            }
+        ));
+        assert_eq!(app.value_modal.as_ref().unwrap().draft, "line1\nline2?");
+
+        // Esc -> 'y' commits the change to entries
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (100, 30));
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            (100, 30),
+        );
+        assert_eq!(app.state.mode, Mode::Browse);
+        assert_eq!(app.state.entries[0].value, "line1\nline2?");
     }
 }

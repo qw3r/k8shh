@@ -28,6 +28,7 @@ pub enum ValueModalAction {
     Commit { entry_id: String, value: String },
     CommitBinary { entry_id: String, bytes: Vec<u8> },
     Copy(String),
+    ConfirmExit { old_text: String, new_text: String },
     Cancel,
 }
 
@@ -132,7 +133,7 @@ impl ValueModalState {
         }
     }
 
-    fn validate_current(&self) -> Result<(), String> {
+    pub fn validate_current(&self) -> Result<(), String> {
         if self.opened_as_json {
             self.validate_json()
         } else {
@@ -140,7 +141,18 @@ impl ValueModalState {
         }
     }
 
-    fn commit_action(&self) -> Result<ValueModalAction, String> {
+    pub fn has_changes(&self) -> bool {
+        if self.draft == self.initial_draft {
+            return false;
+        }
+        if self.is_binary {
+            true
+        } else {
+            self.commit_value() != self.initial_value
+        }
+    }
+
+    pub fn commit_action(&self) -> Result<ValueModalAction, String> {
         if self.is_binary {
             if self.draft == self.initial_draft
                 && let Ok(bytes) = decode_base64_forgiving(&self.initial_draft)
@@ -276,6 +288,12 @@ impl ValueModalState {
             let prev = (self.draft.clone(), self.cursor);
             return match handle_multiline_key(&mut self.draft, &mut self.cursor, key) {
                 MultilineAction::Exit => {
+                    if self.has_changes() {
+                        return ValueModalAction::ConfirmExit {
+                            old_text: self.initial_draft.clone(),
+                            new_text: self.draft.clone(),
+                        };
+                    }
                     if let Err(msg) = self.validate_current() {
                         self.validation_error = Some(msg);
                         return ValueModalAction::None;
@@ -615,31 +633,11 @@ mod tests {
     }
 
     #[test]
-    fn esc_from_edit_returns_to_origin_and_validates_json() {
+    fn esc_from_edit_prompts_when_changed_and_returns_when_unchanged() {
         let entry = json_entry();
 
-        // 1. Opened from View mode -> Esc stays on error, returns to View when valid
+        // 1. Opened from View mode, unchanged -> returns to View immediately
         let mut from_view = ValueModalState::new(&entry, ModalSub::View);
-        from_view.draft.pop();
-        from_view.cursor = from_view.draft.chars().count();
-
-        let act = from_view.handle_key(
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-            ModalSub::Edit,
-            false,
-            20,
-        );
-        assert_eq!(act, ValueModalAction::None);
-        assert!(from_view.validation_error.is_some());
-
-        from_view.handle_key(
-            KeyEvent::new(KeyCode::Char('}'), KeyModifiers::NONE),
-            ModalSub::Edit,
-            false,
-            20,
-        );
-        assert!(from_view.validation_error.is_none());
-
         let act = from_view.handle_key(
             KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
             ModalSub::Edit,
@@ -648,7 +646,37 @@ mod tests {
         );
         assert_eq!(act, ValueModalAction::SetSub(ModalSub::View));
 
-        // 2. Opened directly in Edit mode from the list -> Esc returns to list (Commit exact original if unchanged)
+        // 2. Modified (even invalid JSON) -> returns ConfirmExit so user can Discard or go Back
+        from_view.draft.pop();
+        from_view.cursor = from_view.draft.chars().count();
+        let act = from_view.handle_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            ModalSub::Edit,
+            false,
+            20,
+        );
+        assert!(matches!(act, ValueModalAction::ConfirmExit { .. }));
+        assert!(from_view.validate_current().is_err());
+
+        from_view.handle_key(
+            KeyEvent::new(KeyCode::Char('}'), KeyModifiers::NONE),
+            ModalSub::Edit,
+            false,
+            20,
+        );
+        assert!(from_view.validate_current().is_ok());
+
+        // Restoring original content (even minified via Option+f) means no semantic change
+        assert!(!from_view.has_changes());
+        let act = from_view.handle_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            ModalSub::Edit,
+            false,
+            20,
+        );
+        assert_eq!(act, ValueModalAction::SetSub(ModalSub::View));
+
+        // 3. Opened directly in Edit mode from the list -> Esc returns to list (Commit exact original if unchanged)
         let spaced_entry = Entry {
             id: "1".to_string(),
             key: "CFG".to_string(),
