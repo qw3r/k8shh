@@ -66,7 +66,12 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 ": v  m / t / r / ?",
                 "View: Mask / Theme / Resize mode / Help",
             ),
-            ("Bksp / Esc", "Go back to root menu / cancel Action Menu"),
+            ("↑/↓ · →/Enter", "Navigate & open/run highlighted item"),
+            ("/ ", "Search all commands by key, group, or label"),
+            (
+                "← / Bksp / Esc",
+                "Go back to root menu / cancel Action Menu",
+            ),
         ],
     ),
     (

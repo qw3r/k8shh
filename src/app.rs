@@ -21,7 +21,9 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::{Frame, Terminal};
 use tokio::sync::{Mutex, mpsc};
 
-use crate::components::action_menu::render_action_menu;
+use crate::components::action_menu::{
+    ActionMenuState, group_index, menu_items, render_action_menu, search_items, subgroup_for_key,
+};
 use crate::components::backup_modal::{BackupModalAction, BackupModalState, render_backup_modal};
 use crate::components::diff_confirm_modal::render_diff_confirm_modal;
 use crate::components::edit_confirm_modal::{EditConfirmButton, render_edit_confirm_modal};
@@ -179,6 +181,7 @@ pub struct App {
     confirm_save_focus_preview: bool,
     key_diff_scroll: usize,
     help_scroll: usize,
+    action_menu: ActionMenuState,
     auth_error_focus: AuthErrorButton,
     edit_confirm_focus: EditConfirmButton,
     edit_confirm_scroll: usize,
@@ -235,6 +238,7 @@ impl App {
             confirm_save_focus_preview: false,
             key_diff_scroll: 0,
             help_scroll: 0,
+            action_menu: ActionMenuState::default(),
             auth_error_focus: AuthErrorButton::SignIn,
             edit_confirm_focus: EditConfirmButton::Keep,
             edit_confirm_scroll: 0,
@@ -2189,15 +2193,105 @@ impl App {
         let no_ctrl_alt = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+
+        if self.action_menu.is_searching() {
+            match key.code {
+                KeyCode::Esc => {
+                    self.action_menu.reset();
+                }
+                KeyCode::Up => {
+                    let count = search_items(&self.action_menu.query).len();
+                    if count > 0 {
+                        self.action_menu.selected = if self.action_menu.selected == 0 {
+                            count - 1
+                        } else {
+                            self.action_menu.selected - 1
+                        };
+                    }
+                }
+                KeyCode::Down => {
+                    let count = search_items(&self.action_menu.query).len();
+                    if count > 0 {
+                        self.action_menu.selected = (self.action_menu.selected + 1) % count;
+                    }
+                }
+                KeyCode::Enter | KeyCode::Right => {
+                    let matches = search_items(&self.action_menu.query);
+                    if let Some(res) = matches.get(self.action_menu.selected)
+                        && let Some(ch) = res.item.key.chars().next()
+                    {
+                        let target_group = res.group;
+                        self.action_menu.reset();
+                        self.execute_action_menu_item(target_group, ch);
+                    }
+                }
+                KeyCode::Backspace => {
+                    if self.action_menu.query.pop().is_none() {
+                        self.action_menu.search_active = false;
+                    }
+                    self.action_menu.selected = 0;
+                }
+                KeyCode::Char(ch) if no_ctrl_alt => {
+                    self.action_menu.query.push(ch);
+                    self.action_menu.selected = 0;
+                }
+                _ => {}
+            }
+            return;
+        }
+
         match key.code {
             KeyCode::Esc => {
+                self.action_menu.reset();
                 self.dispatch(Action::CloseMode);
+                return;
+            }
+            KeyCode::Up => {
+                let count = menu_items(group).len();
+                if count > 0 {
+                    self.action_menu.selected = if self.action_menu.selected == 0 {
+                        count - 1
+                    } else {
+                        self.action_menu.selected - 1
+                    };
+                }
+                return;
+            }
+            KeyCode::Down => {
+                let count = menu_items(group).len();
+                if count > 0 {
+                    self.action_menu.selected = (self.action_menu.selected + 1) % count;
+                }
+                return;
+            }
+            KeyCode::Right | KeyCode::Enter => {
+                let items = menu_items(group);
+                if let Some(item) = items.get(self.action_menu.selected) {
+                    if group == ActionMenuGroup::Root {
+                        if let Some(target) = subgroup_for_key(item.key) {
+                            self.action_menu.selected = 0;
+                            self.dispatch(Action::OpenActionMenu(target));
+                        }
+                    } else if let Some(ch) = item.key.chars().next() {
+                        self.action_menu.reset();
+                        self.execute_action_menu_item(group, ch);
+                    }
+                }
+                return;
+            }
+            KeyCode::Left => {
+                if group != ActionMenuGroup::Root {
+                    self.action_menu.selected = group_index(group);
+                    self.dispatch(Action::OpenActionMenu(ActionMenuGroup::Root));
+                }
                 return;
             }
             KeyCode::Backspace => {
                 if group == ActionMenuGroup::Root {
+                    self.action_menu.reset();
                     self.dispatch(Action::CloseMode);
                 } else {
+                    self.action_menu.selected = group_index(group);
                     self.dispatch(Action::OpenActionMenu(ActionMenuGroup::Root));
                 }
                 return;
@@ -2210,94 +2304,139 @@ impl App {
         let KeyCode::Char(ch) = key.code else {
             return;
         };
+        if ch == '/' {
+            self.action_menu.search_active = true;
+            self.action_menu.query.clear();
+            self.action_menu.selected = 0;
+            return;
+        }
+        if group == ActionMenuGroup::Root {
+            let target = match ch {
+                'f' => Some(ActionMenuGroup::File),
+                's' => Some(ActionMenuGroup::Secret),
+                'b' => Some(ActionMenuGroup::Backups),
+                'e' => Some(ActionMenuGroup::Entry),
+                'v' => Some(ActionMenuGroup::View),
+                _ => None,
+            };
+            if let Some(target) = target {
+                self.action_menu.selected = 0;
+                self.dispatch(Action::OpenActionMenu(target));
+            }
+        } else if self.execute_action_menu_item(group, ch) {
+            self.action_menu.reset();
+        }
+    }
+
+    fn execute_action_menu_item(&mut self, group: ActionMenuGroup, ch: char) -> bool {
         match group {
-            ActionMenuGroup::Root => match ch {
-                'f' => self.dispatch(Action::OpenActionMenu(ActionMenuGroup::File)),
-                's' => self.dispatch(Action::OpenActionMenu(ActionMenuGroup::Secret)),
-                'b' => self.dispatch(Action::OpenActionMenu(ActionMenuGroup::Backups)),
-                'e' => self.dispatch(Action::OpenActionMenu(ActionMenuGroup::Entry)),
-                'v' => self.dispatch(Action::OpenActionMenu(ActionMenuGroup::View)),
-                _ => {}
-            },
+            ActionMenuGroup::Root => false,
             ActionMenuGroup::File => match ch {
-                'e' => self.open_export_modal(),
-                'i' => self.open_import_modal(),
-                _ => {}
+                'e' => {
+                    self.open_export_modal();
+                    true
+                }
+                'i' => {
+                    self.open_import_modal();
+                    true
+                }
+                _ => false,
             },
             ActionMenuGroup::Secret => match ch {
                 's' => {
                     self.dispatch(Action::CloseMode);
                     self.handle_save();
+                    true
                 }
                 'r' => {
                     self.dispatch(Action::CloseMode);
                     self.handle_reload();
+                    true
                 }
                 'x' => {
                     self.dispatch(Action::CloseMode);
                     self.handle_reset();
+                    true
                 }
                 'd' => {
                     self.dispatch(Action::CloseMode);
                     self.open_selected_diff();
+                    true
                 }
                 'u' => {
                     self.dispatch(Action::CloseMode);
                     self.dispatch(Action::Undo);
+                    true
                 }
                 'R' => {
                     self.dispatch(Action::CloseMode);
                     self.dispatch(Action::Redo);
+                    true
                 }
-                _ => {}
+                _ => false,
             },
             ActionMenuGroup::Backups => match ch {
                 'k' => {
                     self.dispatch(Action::CloseMode);
                     self.open_key_backups();
+                    true
                 }
                 'a' => {
                     self.dispatch(Action::CloseMode);
                     self.perform_open_backups(BackupScope::Overall);
+                    true
                 }
-                _ => {}
+                _ => false,
             },
             ActionMenuGroup::Entry => match ch {
                 'a' => {
                     self.dispatch(Action::CloseMode);
                     self.add_new_entry();
+                    true
                 }
                 'n' => {
                     self.dispatch(Action::CloseMode);
                     self.begin_edit(EditingField::Name);
+                    true
                 }
                 'y' => {
                     self.dispatch(Action::CloseMode);
                     self.copy_selected_value();
+                    true
                 }
                 'v' => {
                     self.dispatch(Action::CloseMode);
                     self.open_view_value_modal();
+                    true
                 }
                 'd' => {
                     self.dispatch(Action::CloseMode);
                     self.delete_selected_entry();
+                    true
                 }
-                _ => {}
+                _ => false,
             },
             ActionMenuGroup::View => match ch {
                 'm' => {
                     self.dispatch(Action::CloseMode);
                     self.dispatch(Action::CycleMaskMode);
                     self.set_info(format!("Mask mode: {}.", self.state.mask_mode.label()));
+                    true
                 }
-                't' => self.open_theme_select(),
-                'r' => self.dispatch(Action::OpenResize),
+                't' => {
+                    self.open_theme_select();
+                    true
+                }
+                'r' => {
+                    self.dispatch(Action::OpenResize);
+                    true
+                }
                 '?' => {
                     self.help_scroll = 0;
                     self.dispatch(Action::OpenHelp);
+                    true
                 }
-                _ => {}
+                _ => false,
             },
         }
     }
@@ -2356,6 +2495,7 @@ impl App {
                 return;
             }
             KeyCode::Char(':') if no_ctrl_alt => {
+                self.action_menu.reset();
                 self.dispatch(Action::OpenActionMenu(ActionMenuGroup::Root));
                 return;
             }
@@ -2848,7 +2988,7 @@ impl App {
                 }
             }
             Mode::ActionMenu { group } => {
-                render_action_menu(frame, middle_area, *group, &self.theme);
+                render_action_menu(frame, middle_area, *group, &self.action_menu, &self.theme);
             }
             Mode::Help => {
                 let rect = centered_rect(middle_area, modal_w, modal_h);
@@ -3929,7 +4069,7 @@ mod tests {
                 .map(|c| c.symbol())
                 .collect();
             assert!(file_text.contains("Actions › File"));
-            assert!(file_text.contains("Bksp back · Esc cancel"));
+            assert!(file_text.contains("←/Bksp back · / search · Esc cancel"));
 
             app.dispatch(Action::OpenResize);
             terminal.draw(|f| app.draw_frame(f)).unwrap();
@@ -3942,6 +4082,197 @@ mod tests {
                 .collect();
             assert!(resize_text.contains("RESIZE"));
             assert!(resize_text.contains("resize split"));
+        }
+    }
+
+    #[test]
+    fn action_menu_arrow_navigation_and_search() {
+        let mut app = App::new_with_mock(true);
+        app.end_loading();
+        app.dispatch(Action::LoadedSecret {
+            loaded: LoadedSecret {
+                name: "app".to_string(),
+                namespace: "default".to_string(),
+                secret_type: "Opaque".to_string(),
+                resource_version: Some("1".to_string()),
+                entries: vec![Entry {
+                    id: "e1".to_string(),
+                    key: "ALPHA".to_string(),
+                    value: "one".to_string(),
+                    original_key: Some("ALPHA".to_string()),
+                    binary: false,
+                    raw_bytes: None,
+                }],
+            },
+            focus_list: true,
+        });
+
+        // Open Root menu with `:` -> selected starts at 0 (File)
+        app.send_key(
+            KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        assert_eq!(
+            app.state.mode,
+            Mode::ActionMenu {
+                group: ActionMenuGroup::Root
+            }
+        );
+        assert_eq!(app.action_menu.selected, 0);
+
+        // `Up` wraps from 0 to 4 (View), `Down` wraps back to 0 (File)
+        app.send_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), (120, 32));
+        assert_eq!(app.action_menu.selected, 4);
+        app.send_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), (120, 32));
+        assert_eq!(app.action_menu.selected, 0);
+
+        // `Left` in Root is a no-op
+        app.send_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), (120, 32));
+        assert_eq!(
+            app.state.mode,
+            Mode::ActionMenu {
+                group: ActionMenuGroup::Root
+            }
+        );
+
+        // Move to View (index 4) and drill in with `Right`
+        app.send_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), (120, 32));
+        app.send_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), (120, 32));
+        assert_eq!(
+            app.state.mode,
+            Mode::ActionMenu {
+                group: ActionMenuGroup::View
+            }
+        );
+        assert_eq!(app.action_menu.selected, 0);
+
+        // `Left` returns to Root restoring highlight on View (index 4)
+        app.send_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), (120, 32));
+        assert_eq!(
+            app.state.mode,
+            Mode::ActionMenu {
+                group: ActionMenuGroup::Root
+            }
+        );
+        assert_eq!(app.action_menu.selected, 4);
+
+        // `Enter` opens View, move down twice to Resize (`r`), `Enter` activates Resize mode
+        app.send_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), (120, 32));
+        assert_eq!(
+            app.state.mode,
+            Mode::ActionMenu {
+                group: ActionMenuGroup::View
+            }
+        );
+        app.send_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), (120, 32));
+        app.send_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), (120, 32));
+        assert_eq!(app.action_menu.selected, 2);
+        app.send_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), (120, 32));
+        assert_eq!(app.state.mode, Mode::Resize);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+        assert_eq!(app.state.mode, Mode::Browse);
+
+        // Search mode: `/` filters across all groups
+        app.send_key(
+            KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        assert!(app.action_menu.is_searching());
+
+        // Type `exp` -> matches File › Export
+        for ch in ['e', 'x', 'p'] {
+            app.send_key(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                (120, 32),
+            );
+        }
+        let exp_matches = search_items(&app.action_menu.query);
+        assert_eq!(exp_matches.len(), 1);
+        assert_eq!(exp_matches[0].group, ActionMenuGroup::File);
+        assert_eq!(exp_matches[0].item.key, "e");
+
+        // Render search popup cleanly
+        {
+            let backend = ratatui::backend::TestBackend::new(100, 30);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|f| app.draw_frame(f)).unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(text.contains("Actions › Search"));
+            assert!(text.contains("Search: exp"));
+            assert!(text.contains("File › Export"));
+            assert!(text.contains("Esc clear search"));
+        }
+
+        // First `Esc` clears search without closing menu; second `Esc` closes menu
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+        assert!(!app.action_menu.is_searching());
+        assert_eq!(
+            app.state.mode,
+            Mode::ActionMenu {
+                group: ActionMenuGroup::Root
+            }
+        );
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+        assert_eq!(app.state.mode, Mode::Browse);
+
+        // Search by shortcut key sequence `fe` -> executes Export modal on `Enter`
+        app.send_key(
+            KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        for ch in ['f', 'e'] {
+            app.send_key(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                (120, 32),
+            );
+        }
+        assert_eq!(search_items(&app.action_menu.query).len(), 1);
+        app.send_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), (120, 32));
+        assert_eq!(app.state.mode, Mode::ExportModal);
+        app.send_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), (120, 32));
+        assert_eq!(app.state.mode, Mode::Browse);
+
+        // Search with no matches renders empty state safely
+        app.send_key(
+            KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        app.send_key(
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            (120, 32),
+        );
+        for ch in ['z', 'z', 'z'] {
+            app.send_key(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                (120, 32),
+            );
+        }
+        {
+            let backend = ratatui::backend::TestBackend::new(100, 30);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|f| app.draw_frame(f)).unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(text.contains("No matching commands."));
         }
     }
 
