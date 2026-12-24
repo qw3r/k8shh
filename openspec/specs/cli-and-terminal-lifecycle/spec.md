@@ -6,7 +6,7 @@ Defines the command-line interface, interactive TTY requirement, terminal setup 
 ## Requirements
 
 ### Requirement: CLI Flags and TTY Guard
-The application SHALL parse CLI flags before checking for an interactive terminal, supporting version display and help output. It MUST refuse to start the TUI when stdout is not a TTY.
+The application SHALL parse CLI flags before checking for an interactive terminal, supporting version display, help output, and the `--mock` flag. It MUST NOT expose headless `export` or `import` CLI subcommands and MUST refuse to start the TUI when stdout is not a TTY.
 
 #### Scenario: Version and help flags work without a TTY
 - **WHEN** the user invokes `k8shh -v`, `k8shh --version`, `k8shh -h`, or `k8shh --help` with stdout redirected
@@ -56,7 +56,7 @@ When any overlay modal or loading screen is active, the application SHALL dim th
 - **THEN** the underlying list is dimmed and the modal renders centered over the middle panel
 
 ### Requirement: Global Shortcuts and Help Cheatsheet Modal
-The application SHALL reserve `Ctrl+Q`/`Ctrl+C` for quitting (never plain `q` in Browse mode) and SHALL provide a scrollable `Help` cheatsheet modal toggled with `?`.
+The application SHALL reserve `Ctrl+Q`/`Ctrl+C` for quitting (never plain `q` in Browse mode) and SHALL provide a scrollable `Help` cheatsheet modal toggled with `?`, including the `E` (Shift+E, export) and `I` (Shift+I, import) shortcuts.
 
 #### Scenario: Quit shortcut behavior
 - **WHEN** the user presses `Ctrl+Q` or `Ctrl+C` while loading or while already in `ConfirmDiscard` for quit
@@ -68,7 +68,7 @@ The application SHALL reserve `Ctrl+Q`/`Ctrl+C` for quitting (never plain `q` in
 
 #### Scenario: Help modal open, clamped scroll, and close
 - **WHEN** the user presses `?` outside text-editing modes
-- **THEN** the `Help` modal opens showing categorized keybindings for Navigation & Global, Editing & Cluster Actions, Backups, and Value Modal & Text Input
+- **THEN** the `Help` modal opens showing categorized keybindings for Navigation & Global, Editing & Cluster Actions (including `E` for Export and `I` for Import), Backups, and Value Modal & Text Input
 - **AND** scrolling clamps strictly within content bounds with no overshoot; pressing `Esc`, `q`, or `?` closes it
 
 #### Scenario: Global theme and mask shortcuts
