@@ -1,6 +1,6 @@
 [package]
 name = "k8shh"
-version = "3.3.1"
+version = "3.4.0"
 edition = "2024"
 description = "Interactive Kubernetes secret editor with diff, backups, and import/export"
 
