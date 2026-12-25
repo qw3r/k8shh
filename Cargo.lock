@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "k8shh"
-version = "3.3.1"
+version = "3.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
