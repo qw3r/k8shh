@@ -1,5 +1,5 @@
 pkgname=k8shh
-pkgver=3.2.0
+pkgver=3.4.0
 pkgrel=1
 pkgdesc="Interactive Kubernetes secret editor with diff, backups, and import/export"
 arch=('x86_64')
@@ -8,7 +8,7 @@ license=('MIT')
 depends=('glibc')
 options=('!debug' '!strip')
 source=("https://github.com/qw3r/k8shh/releases/download/v${pkgver}/k8shh-${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
-sha256sums=('6302f524e6c01bbe2b051d5e702434cb8e8b148a878181f5e7f5cb91428ec560')
+sha256sums=('6d334f405141a34a34e47a0ca0628dd8723e5f6d4d4c2f32fe51d64e65015e36')
 
 package() {
   cd "${srcdir}/k8shh-${pkgver}-x86_64-unknown-linux-gnu"
