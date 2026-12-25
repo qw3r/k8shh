@@ -1,24 +1,24 @@
 class K8shh < Formula
   desc "Interactive Kubernetes secret editor with diff, backups, and import/export"
   homepage "https://github.com/qw3r/k8shh"
-  version "3.2.0"
+  version "3.4.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/qw3r/k8shh/releases/download/v3.2.0/k8shh-3.2.0-aarch64-apple-darwin.tar.gz"
-      sha256 "730eb597754c23dca1ae11ea43b592c27eded349bd4a647315a1fddf7cc71b23"
+      url "https://github.com/qw3r/k8shh/releases/download/v3.4.0/k8shh-3.4.0-aarch64-apple-darwin.tar.gz"
+      sha256 "e3e262933c2027fc078e8807c7df0f9e6a562ba47be79ed66c9cc95f48b0bb92"
     end
     on_intel do
-      url "https://github.com/qw3r/k8shh/releases/download/v3.2.0/k8shh-3.2.0-x86_64-apple-darwin.tar.gz"
-      sha256 "a50c99ac77c02621f28d764f5f939b2b20c85efa7ede18eada3cc2fe978776eb"
+      url "https://github.com/qw3r/k8shh/releases/download/v3.4.0/k8shh-3.4.0-x86_64-apple-darwin.tar.gz"
+      sha256 "88d3bb4374c45a5b6d8a482dc8f30443677b29a96181e9868b243f809ca74892"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/qw3r/k8shh/releases/download/v3.2.0/k8shh-3.2.0-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "6302f524e6c01bbe2b051d5e702434cb8e8b148a878181f5e7f5cb91428ec560"
+      url "https://github.com/qw3r/k8shh/releases/download/v3.4.0/k8shh-3.4.0-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "6d334f405141a34a34e47a0ca0628dd8723e5f6d4d4c2f32fe51d64e65015e36"
     end
   end
 
