@@ -44,3 +44,15 @@ run = "cargo clippy --all-targets"
 [tasks.fmt]
 description = "Format Rust sources with rustfmt"
 run = "cargo fmt"
+
+[tasks.release]
+description = "Show release workflow help (release:bump and release:tag)"
+run = "bash scripts/release.sh help"
+
+[tasks."release:bump"]
+description = "Bump Cargo.toml/Cargo.lock on chore/release-vX.Y.Z and open a PR (usage: mise run release:bump patch|minor|major|X.Y.Z [--dry-run])"
+run = "bash scripts/release.sh bump"
+
+[tasks."release:tag"]
+description = "Tag current Cargo.toml version vX.Y.Z on main and push only the tag (usage: mise run release:tag [--dry-run])"
+run = "bash scripts/release.sh tag"
